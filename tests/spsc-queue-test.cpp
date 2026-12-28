@@ -64,6 +64,13 @@ int main() {
     assert(queue.try_pop(item));
   }
 
+  // Stack queues accept the supplied allocator without allocating.
+  {
+    dro::SPSCQueue<int, 1, std::pmr::polymorphic_allocator<int>> queue(
+        0, std::pmr::null_memory_resource());
+    assert(queue.try_push(1));
+  }
+
   // Functional Tests Emplace
   {
     const int size{10};

@@ -139,11 +139,11 @@ template <details::SPSC_Type T, std::size_t N = 0,
   requires details::MAX_STACK_SIZE<T, N>
 class SPSCQueue
     : public std::conditional_t<N == 0, details::HeapBuffer<T, Allocator>,
-                                details::StackBuffer<T, N>> {
+                                details::StackBuffer<T, N, Allocator>> {
 private:
   using base_type =
       std::conditional_t<N == 0, details::HeapBuffer<T, Allocator>,
-                         details::StackBuffer<T, N>>;
+                         details::StackBuffer<T, N, Allocator>>;
   static constexpr bool nothrow_v = details::SPSC_NoThrow_Type<T>;
 
   struct alignas(details::cacheLineSize) WriterCacheLine {
