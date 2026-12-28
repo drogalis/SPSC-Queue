@@ -34,7 +34,16 @@ struct size_t;
 static_assert(dro::details::cacheLineSize == 64);
 #endif
 
+template <typename T> void test_move_only() {
+  using Queue = dro::SPSCQueue<T>;
+  static_assert(!requires(Queue &q, const T &v) { q.push(v); });
+  static_assert(!requires(Queue &q, const T &v) { q.try_push(v); });
+  static_assert(!requires(Queue &q, const T &v) { q.force_push(v); });
+}
+
 int main() {
+  test_move_only<std::unique_ptr<int>>();
+
   // Heap bool slots must be independently addressable and keep the allocator.
   {
     std::pmr::monotonic_buffer_resource resource;

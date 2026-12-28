@@ -224,7 +224,11 @@ public:
     return true;
   }
 
-  void push(const T &val) noexcept(nothrow_v) { emplace(val); }
+  void push(const T &val) noexcept(nothrow_v)
+    requires std::constructible_from<T, const T &>
+  {
+    emplace(val);
+  }
 
   template <typename P>
     requires std::constructible_from<T, P &&>
@@ -232,7 +236,11 @@ public:
     emplace(std::forward<P>(val));
   }
 
-  void force_push(const T &val) noexcept(nothrow_v) { force_emplace(val); }
+  void force_push(const T &val) noexcept(nothrow_v)
+    requires std::constructible_from<T, const T &>
+  {
+    force_emplace(val);
+  }
 
   template <typename P>
     requires std::constructible_from<T, P &&>
@@ -240,7 +248,9 @@ public:
     force_emplace(std::forward<P>(val));
   }
 
-  [[nodiscard]] bool try_push(const T &val) noexcept(nothrow_v) {
+  [[nodiscard]] bool try_push(const T &val) noexcept(nothrow_v)
+    requires std::constructible_from<T, const T &>
+  {
     return try_emplace(val);
   }
 
