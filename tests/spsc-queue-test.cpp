@@ -10,6 +10,8 @@
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
 
+#undef NDEBUG // Keep assertions active in Release builds.
+
 #include <cassert>   // for assert
 #include <iostream>  // for operator<<, basic_ostream, char_traits, cout
 #include <memory>    // for std::unique_ptr
@@ -117,10 +119,10 @@ int main(int argc, char *argv[]) {
     dro::SPSCQueue<Test> queue{size};
     Test val{};
     queue.emplace(5, 0);
-    queue.try_emplace(5, 0);
+    assert(queue.try_emplace(5, 0));
     queue.force_emplace(val);
     queue.push(val);
-    bool discard = queue.try_push(val);
+    assert(queue.try_push(val));
     queue.force_emplace(val);
     assert(queue.size() == 6);
     static_assert(noexcept(queue.emplace(val)));
@@ -131,14 +133,14 @@ int main(int argc, char *argv[]) {
     static_assert(noexcept(queue.force_push(val)));
     // Test R-Value
     queue.push(Test());
-    discard = queue.try_push(Test());
+    assert(queue.try_push(Test()));
     queue.force_push(Test());
     static_assert(noexcept(queue.push(Test())));
     static_assert(noexcept(queue.try_push(Test())));
     static_assert(noexcept(queue.force_push(Test())));
     assert(queue.size() == 9);
     // Try Pop
-    discard = queue.try_pop(val);
+    assert(queue.try_pop(val));
     assert(val.x_ == 5);
     assert(val.y_ == 0);
     assert(queue.size() == 8);
@@ -149,9 +151,9 @@ int main(int argc, char *argv[]) {
     const int size{10};
     dro::SPSCQueue<std::unique_ptr<int>> queue{size};
     queue.emplace(std::make_unique<int>(1));
-    queue.try_emplace(std::make_unique<int>(1));
+    assert(queue.try_emplace(std::make_unique<int>(1)));
     queue.push(std::make_unique<int>(1));
-    bool discard = queue.try_push(std::make_unique<int>(1));
+    assert(queue.try_push(std::make_unique<int>(1)));
     assert(queue.size() == 4);
     auto moveable = std::make_unique<int>(1);
     static_assert(noexcept(queue.emplace(std::move(moveable))));
@@ -160,7 +162,7 @@ int main(int argc, char *argv[]) {
     static_assert(noexcept(queue.try_push(std::move(moveable))));
     // Pop
     std::unique_ptr<int> val;
-    discard = queue.try_pop(val);
+    assert(queue.try_pop(val));
     assert(queue.size() == 3);
     assert(*val.get() == 1);
   }
@@ -210,7 +212,7 @@ int main(int argc, char *argv[]) {
 
     // Pop all again
     for (int i = 10; i < 10 + size; i++) {
-      queue.try_pop(val);
+      assert(queue.try_pop(val));
       assert(val == i);
     }
     assert(queue.empty());
