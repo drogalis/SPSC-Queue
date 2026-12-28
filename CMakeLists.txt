@@ -4,6 +4,7 @@ project(SPSC-Queue LANGUAGES CXX)
 include(GNUInstallDirs)
 
 add_library(${PROJECT_NAME} INTERFACE)
+add_library(${PROJECT_NAME}::${PROJECT_NAME} ALIAS ${PROJECT_NAME})
 
 target_compile_features(${PROJECT_NAME} INTERFACE cxx_std_20)
 
