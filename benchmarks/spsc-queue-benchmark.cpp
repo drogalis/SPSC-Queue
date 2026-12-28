@@ -371,7 +371,9 @@ bool selected(const Parts &p) {
            contains(blocking ? "1,8,64,1024,65536" : "1,1024", p[3]) &&
            contains(blocking ? "8,64" : "8", p[4]);
   }
-  return contains(blocking ? "1,8,64,1024,65536" : "1,1024", p[3]);
+  return contains(blocking ? "1,8,64,1024,65536,1048576,10000000"
+                           : "1,1024,1048576,10000000",
+                  p[3]);
 }
 
 // ------------------------------------------------------------------- Output
@@ -522,7 +524,8 @@ int main(int argc, char *argv[]) {
     printEnvironment();
     printHeader();
   }
-  const std::vector<std::size_t> heap{1, 2, 4, 8, 16, 64, 1'024, 65'536};
+  const std::vector<std::size_t> heap{1,  2,     4,      8,         16,
+                                      64, 1'024, 65'536, 1'048'576, 10'000'000};
   runQueue<DroHeap>("dro", "heap", heap);
 #if __has_include(<rigtorp/SPSCQueue.h>)
   runQueue<Rigtorp>("rigtorp", "heap", heap);
