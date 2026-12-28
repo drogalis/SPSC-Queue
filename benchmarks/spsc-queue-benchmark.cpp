@@ -123,6 +123,21 @@ template <std::size_t Bytes> struct Number {
   }
 };
 
+struct Text { // 48 characters, so every copy allocates
+  using Type = std::string;
+  static constexpr std::size_t bytes = sizeof(Type) + 64;
+  static std::string name() { return "string"; }
+  static const Type &make(std::size_t i) {
+    thread_local Type text(48, ' ');
+    const auto words = Number<48>::make(i);
+    std::memcpy(text.data(), words.data(), text.size());
+    return text;
+  }
+  static bool differs(const Type &text, std::size_t i) {
+    return text != make(i);
+  }
+};
+
 // ------------------------------------------------------------------ Harness
 
 using Clock = std::chrono::steady_clock;
@@ -372,7 +387,8 @@ bool selected(const Parts &p) {
            contains(blocking ? "1,8,64,1024,65536" : "1,1024", p[3]) &&
            contains(blocking ? "8,64" : "8", p[4]);
   }
-  return contains(blocking ? "1,8,64,1024,65536,1048576,10000000"
+  return p[4] != "string" &&
+         contains(blocking ? "1,8,64,1024,65536,1048576,10000000"
                            : "1,1024,1048576,10000000",
                   p[3]);
 }
@@ -490,7 +506,7 @@ void runCase(const Parts &p, std::size_t bytes, double (*run)(Case &)) {
 
 template <typename... Message> struct Messages {};
 constexpr Messages<Number<4>, Number<8>, Number<16>, Number<32>, Number<64>,
-                   Number<128>, Number<256>>
+                   Number<128>, Number<256>, Text>
     kMessages;
 
 template <template <typename> class Queue, Test test, typename... Message>
