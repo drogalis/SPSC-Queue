@@ -25,6 +25,7 @@
 
 #include <algorithm>   // for clamp, min, sort
 #include <array>       // for array
+#include <barrier>     // for barrier
 #include <charconv>    // for from_chars
 #include <chrono>      // for steady_clock, duration
 #include <cstdint>     // for uint32_t, uint64_t
@@ -32,7 +33,6 @@
 #include <cstdlib>     // for _Exit
 #include <cstring>     // for memcpy, strerror, strlen
 #include <fstream>     // for ifstream
-#include <latch>       // for latch
 #include <map>         // for map
 #include <memory>      // for unique_ptr
 #include <optional>    // for optional
@@ -249,46 +249,50 @@ produceMessages(Queue &messageQueue, std::optional<Queue> &requestQueue,
   }
 }
 
-// Returns the nanoseconds that the consumer needs for `timedMessages` messages,
-// after a warm-up. The queue starts half full: in huge queues the speed depends
-// on how far the consumer is behind the producer, and that would otherwise be
-// chance.
+// Returns the nanoseconds until both threads have processed `timedMessages`
+// messages, after a warm-up. The clock covers both, or a slow producer would
+// not show while the consumer reads messages that are already in the queue.
+//
+// The producer starts half a queue ahead: in huge queues the speed depends on
+// how far the consumer is behind, and that would otherwise be chance.
 template <typename Message, TestType testType, typename Queue>
 double measureNanoseconds(Queue &messageQueue,
                           std::optional<Queue> &requestQueue,
                           std::size_t timedMessages) {
-  constexpr bool isRoundTrip = testType == TestType::RoundTrip;
-  const std::size_t messagesPerLap = messageQueue.capacity() + 1;
-  const std::size_t messagesBeforeStart =
-      isRoundTrip ? 0 : messageQueue.capacity() / 2;
+  const std::size_t messagesAhead =
+      testType == TestType::RoundTrip ? 0 : messageQueue.capacity() / 2;
   const std::size_t warmUpEnd =
-      std::clamp<std::size_t>(2 * messagesPerLap, 10'000, 100'000);
+      std::clamp<std::size_t>(2 * messageQueue.capacity(), 10'000, 100'000);
   const std::size_t timedEnd = warmUpEnd + timedMessages;
-  // One more lap keeps the producer busy until the clock has stopped
-  const std::size_t lastEnd =
-      isRoundTrip ? timedEnd : timedEnd + messagesPerLap;
-  std::chrono::duration<double, std::nano> elapsed{};
-  std::latch bothThreadsReady{2};
 
-  produceMessages<Message, testType>(messageQueue, requestQueue, 0,
-                                     messagesBeforeStart);
+  const auto consume = [&](std::size_t firstIndex, std::size_t endIndex) {
+    consumeMessages<Message, testType>(messageQueue, requestQueue, firstIndex,
+                                       endIndex);
+  };
+  const auto produce = [&](std::size_t firstIndex, std::size_t endIndex) {
+    produceMessages<Message, testType>(messageQueue, requestQueue, firstIndex,
+                                       endIndex);
+  };
+  // Each function runs once, when the second thread has arrived
+  Clock::time_point startTime, stopTime;
+  std::barrier bothWarmedUp{2, [&]() noexcept { startTime = Clock::now(); }};
+  std::barrier bothFinished{2, [&]() noexcept { stopTime = Clock::now(); }};
+
+  produce(0, messagesAhead);
   std::thread consumer([&] {
     pinCurrentThreadToCore(consumerCore);
-    bothThreadsReady.arrive_and_wait();
-    consumeMessages<Message, testType>(messageQueue, requestQueue, 0,
-                                       warmUpEnd);
-    const auto startTime = Clock::now();
-    consumeMessages<Message, testType>(messageQueue, requestQueue, warmUpEnd,
-                                       timedEnd);
-    elapsed = Clock::now() - startTime;
-    consumeMessages<Message, testType>(messageQueue, requestQueue, timedEnd,
-                                       lastEnd);
+    consume(0, warmUpEnd);
+    bothWarmedUp.arrive_and_wait();
+    consume(warmUpEnd, timedEnd);
+    bothFinished.arrive_and_wait();
+    consume(timedEnd, timedEnd + messagesAhead); // empties the queue
   });
-  bothThreadsReady.arrive_and_wait();
-  produceMessages<Message, testType>(messageQueue, requestQueue,
-                                     messagesBeforeStart, lastEnd);
+  produce(messagesAhead, messagesAhead + warmUpEnd);
+  bothWarmedUp.arrive_and_wait();
+  produce(messagesAhead + warmUpEnd, messagesAhead + timedEnd);
+  bothFinished.arrive_and_wait();
   consumer.join();
-  return elapsed.count();
+  return std::chrono::duration<double, std::nano>(stopTime - startTime).count();
 }
 
 // Uses every slot once, so that no page fault is timed.
