@@ -80,11 +80,11 @@ Only one thread may write and only one thread may read at a time. Every method i
 
 - `[[nodiscard]] std::size_t size() const noexcept;`
 
-  Returns the number of elements in the SPSC queue.
+  Returns the number of elements in the SPSC queue. The reader and the writer can rely on it as a snapshot. When a third thread calls it while the queue is in use, the result can be far off: a nearly empty queue can report nearly full.
 
 - `[[nodiscard]] bool empty() const noexcept;`
 
-  Checks whether the container is empty.
+  Checks whether the container is empty. The same limits apply as for `size()`.
 
 - `[[nodiscard]] std::size_t capacity() const noexcept;`
 
