@@ -10,14 +10,204 @@
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
 
-#include <cassert>   // for assert
-#include <iostream>  // for operator<<, basic_ostream, char_traits, cout
-#include <memory>    // for std::unique_ptr
+#undef NDEBUG // Keep assertions active in Release builds.
+
+// The header must work on its own, without a visible global size_t.
+namespace dro {
+struct size_t;
+}
+#include <dro/spsc-queue.hpp>
+
+#include <cassert> // for assert
+#include <cmath>
+#include <initializer_list>
+#include <iostream> // for operator<<, basic_ostream, char_traits, cout
+#include <limits>
+#include <memory> // for std::unique_ptr
+#include <memory_resource>
+#include <queue>
 #include <stdexcept> // for std::logic_error
+#include <type_traits>
+#include <utility>
+#include <vector>
 
-#include <dro/spsc-queue.hpp> // for dro::SPSCQueue
+#if !defined(_M_ARM64EC) &&                                                    \
+    (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
+static_assert(dro::details::cacheLineSize == 64);
+#endif
 
-int main(int argc, char *argv[]) {
+// Copying a vector can throw, so pushing a const one can throw as well. Checked
+// when this compiles, never called.
+[[maybe_unused]] static void
+test_const_push(dro::SPSCQueue<std::vector<int>> &queue,
+                const std::vector<int> &value) {
+  static_assert(!noexcept(queue.push(value)));
+  static_assert(!noexcept(queue.try_push(value)));
+  static_assert(!noexcept(queue.force_push(value)));
+}
+
+template <typename T> void test_move_only() {
+  using Queue = dro::SPSCQueue<T>;
+  static_assert(!requires(Queue &q, const T &v) { q.push(v); });
+  static_assert(!requires(Queue &q, const T &v) { q.try_push(v); });
+  static_assert(!requires(Queue &q, const T &v) { q.force_push(v); });
+}
+
+void test_sequences(std::size_t capacity) {
+  // Two bits per operation. Checking each prefix covers shorter sequences too.
+  constexpr int length = 8;
+  for (int sequence = 0; sequence < (1 << (2 * length)); ++sequence) {
+    dro::SPSCQueue<int> queue(capacity);
+    std::queue<int> reference;
+    int value{};
+    for (int step = 0; step < length; ++step) {
+      const int op = (sequence >> (2 * step)) & 3;
+      if (op < 2) {
+        const bool space = reference.size() < capacity;
+        if (op == 0 && space) {
+          queue.push(step);
+        } else {
+          assert(queue.try_push(step) == space);
+        }
+        if (space) {
+          reference.push(step);
+        }
+      } else {
+        const bool available = !reference.empty();
+        if (op == 2 && available) {
+          queue.pop(value);
+        } else {
+          assert(queue.try_pop(value) == available);
+        }
+        if (available) {
+          assert(value == reference.front());
+          reference.pop();
+        }
+      }
+      assert(queue.size() == reference.size());
+      assert(queue.empty() == reference.empty());
+    }
+    while (!reference.empty()) {
+      assert(queue.try_pop(value));
+      assert(value == reference.front());
+      reference.pop();
+    }
+    assert(queue.empty());
+  }
+}
+
+int main() {
+  test_move_only<std::unique_ptr<int>>();
+  for (std::size_t capacity = 1; capacity <= 3; ++capacity) {
+    test_sequences(capacity);
+  }
+
+  // A non-throwing copy assignment does not protect a throwing move assignment.
+  {
+    struct ThrowingMove {
+      ThrowingMove &operator=(const ThrowingMove &) = default;
+      ThrowingMove &operator=(ThrowingMove &&) {
+        throw std::runtime_error("move");
+      }
+    };
+    dro::SPSCQueue<ThrowingMove, 1> queue;
+    ThrowingMove value;
+    static_assert(!noexcept(queue.emplace()));
+    static_assert(!noexcept(queue.try_emplace()));
+    static_assert(!noexcept(queue.force_emplace()));
+    static_assert(!noexcept(queue.pop(value)));
+    static_assert(!noexcept(queue.try_pop(value)));
+    try {
+      queue.emplace();
+      assert(false);
+    } catch (const std::runtime_error &) {
+      assert(queue.empty());
+    }
+  }
+
+  // Neither direct rvalue assignment nor pop constructs a T.
+  {
+    struct ThrowingCtor {
+      ThrowingCtor() noexcept(false) {}
+      ThrowingCtor(ThrowingCtor &&) noexcept(false) {}
+      ThrowingCtor &operator=(ThrowingCtor &&) = default;
+    };
+    dro::SPSCQueue<ThrowingCtor, 1> queue;
+    ThrowingCtor value;
+    static_assert(noexcept(queue.push(std::move(value))));
+    static_assert(noexcept(queue.pop(value)));
+    static_assert(noexcept(queue.try_pop(value)));
+  }
+
+  // Heap bool slots must be independently addressable and keep the allocator.
+  {
+    std::pmr::monotonic_buffer_resource resource;
+    dro::SPSCQueue<bool, 0, std::pmr::polymorphic_allocator<bool>> queue(
+        2, &resource);
+    static_assert(std::is_lvalue_reference_v<decltype(queue.buffer_[0])>);
+    assert(queue.buffer_.get_allocator().resource() == &resource);
+  }
+
+  // The extra slot must not wrap the capacity to zero.
+  {
+    try {
+      dro::SPSCQueue<int> queue(std::numeric_limits<std::size_t>::max());
+      assert(false);
+    } catch (const std::overflow_error &) {
+    }
+  }
+
+  // An rvalue can be constructed even if move assignment is deleted.
+  {
+    struct CopyAssign {
+      int value{};
+      CopyAssign() = default;
+      CopyAssign(CopyAssign &&) = default;
+      CopyAssign &operator=(const CopyAssign &) = default;
+      CopyAssign &operator=(CopyAssign &&) = delete;
+    };
+    dro::SPSCQueue<CopyAssign, 1> queue;
+    CopyAssign item;
+    item.value = 42;
+    queue.push(std::move(item));
+    CopyAssign result;
+    queue.pop(result);
+    assert(result.value == 42);
+  }
+
+  // Heap slots need no copy or move constructor.
+  {
+    struct Immobile {
+      Immobile() = default;
+      Immobile(const Immobile &) = delete;
+      Immobile &operator=(const Immobile &) = default;
+    };
+    dro::SPSCQueue<Immobile> queue(1);
+    queue.emplace();
+    Immobile item;
+    assert(queue.try_pop(item));
+  }
+
+  // Copy-only emplacement must use the constructor checked by its constraint.
+  {
+    struct CopyOnly {
+      CopyOnly() = default;
+      CopyOnly(int, int) noexcept {}
+      CopyOnly(std::initializer_list<int>) = delete;
+      CopyOnly &operator=(const CopyOnly &) = default;
+      CopyOnly &operator=(CopyOnly &&) = delete;
+    };
+    dro::SPSCQueue<CopyOnly, 1> queue;
+    queue.emplace(1, 2);
+    assert(queue.size() == 1);
+  }
+
+  // Stack queues accept the supplied allocator without allocating.
+  {
+    dro::SPSCQueue<int, 1, std::pmr::polymorphic_allocator<int>> queue(
+        0, std::pmr::null_memory_resource());
+    assert(queue.try_push(1));
+  }
 
   // Functional Tests Emplace
   {
@@ -117,10 +307,10 @@ int main(int argc, char *argv[]) {
     dro::SPSCQueue<Test> queue{size};
     Test val{};
     queue.emplace(5, 0);
-    queue.try_emplace(5, 0);
+    assert(queue.try_emplace(5, 0));
     queue.force_emplace(val);
     queue.push(val);
-    bool discard = queue.try_push(val);
+    assert(queue.try_push(val));
     queue.force_emplace(val);
     assert(queue.size() == 6);
     static_assert(noexcept(queue.emplace(val)));
@@ -131,14 +321,14 @@ int main(int argc, char *argv[]) {
     static_assert(noexcept(queue.force_push(val)));
     // Test R-Value
     queue.push(Test());
-    discard = queue.try_push(Test());
+    assert(queue.try_push(Test()));
     queue.force_push(Test());
     static_assert(noexcept(queue.push(Test())));
     static_assert(noexcept(queue.try_push(Test())));
     static_assert(noexcept(queue.force_push(Test())));
     assert(queue.size() == 9);
     // Try Pop
-    discard = queue.try_pop(val);
+    assert(queue.try_pop(val));
     assert(val.x_ == 5);
     assert(val.y_ == 0);
     assert(queue.size() == 8);
@@ -149,9 +339,9 @@ int main(int argc, char *argv[]) {
     const int size{10};
     dro::SPSCQueue<std::unique_ptr<int>> queue{size};
     queue.emplace(std::make_unique<int>(1));
-    queue.try_emplace(std::make_unique<int>(1));
+    assert(queue.try_emplace(std::make_unique<int>(1)));
     queue.push(std::make_unique<int>(1));
-    bool discard = queue.try_push(std::make_unique<int>(1));
+    assert(queue.try_push(std::make_unique<int>(1)));
     assert(queue.size() == 4);
     auto moveable = std::make_unique<int>(1);
     static_assert(noexcept(queue.emplace(std::move(moveable))));
@@ -160,7 +350,7 @@ int main(int argc, char *argv[]) {
     static_assert(noexcept(queue.try_push(std::move(moveable))));
     // Pop
     std::unique_ptr<int> val;
-    discard = queue.try_pop(val);
+    assert(queue.try_pop(val));
     assert(queue.size() == 3);
     assert(*val.get() == 1);
   }
@@ -210,7 +400,7 @@ int main(int argc, char *argv[]) {
 
     // Pop all again
     for (int i = 10; i < 10 + size; i++) {
-      queue.try_pop(val);
+      assert(queue.try_pop(val));
       assert(val == i);
     }
     assert(queue.empty());
@@ -366,20 +556,16 @@ int main(int argc, char *argv[]) {
   // Large Object Testing
   {
     struct LargeObject {
-      int data[100];
-      double values[50];
-      char buffer[256];
+      int data[100]{};
+      double values[50]{};
+      char buffer[256]{};
 
-      LargeObject() {
-        data[0] = 0;
-        values[0] = 0.0;
-        buffer[0] = '\0';
-      }
+      LargeObject() = default;
 
       LargeObject(int id) {
         data[0] = id;
         values[0] = id * 1.5;
-        buffer[0] = 'A' + (id % 26);
+        buffer[0] = static_cast<char>('A' + (id % 26));
       }
     };
 
@@ -395,7 +581,7 @@ int main(int argc, char *argv[]) {
     for (int i = 0; i < size; i++) {
       queue.pop(val);
       assert(val.data[0] == i);
-      assert(val.values[0] == i * 1.5);
+      assert(std::abs(val.values[0] - i * 1.5) < 1e-12);
       assert(val.buffer[0] == 'A' + (i % 26));
     }
     assert(queue.empty());
@@ -626,14 +812,14 @@ int main(int argc, char *argv[]) {
     struct NonTrivial {
       std::vector<int> data;
       NonTrivial() : data{1, 2, 3} {}
-      NonTrivial(int n) : data(n, 42) {}
+      NonTrivial(std::size_t n) : data(n, 42) {}
     };
 
     const int size{5};
     dro::SPSCQueue<NonTrivial> queue{size};
     NonTrivial val;
 
-    queue.emplace(10);
+    queue.emplace(10u);
     queue.push(NonTrivial(5));
 
     queue.pop(val);

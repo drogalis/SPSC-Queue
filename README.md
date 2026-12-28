@@ -5,10 +5,12 @@ and [Rigtorp SPSCQueue](https://github.com/rigtorp/SPSCQueue).
 
 ## Table of Contents
 
+- [Usage](#Usage)
 - [Benchmarks](#Benchmarks)
 - [Implementation](#Implementation)
 - [Installing](#Installing)
 - [Sources](#Sources)
+- [License](#License)
 
 ## Usage
 
@@ -44,53 +46,58 @@ Note: Stack allocation size hard coded at 2MBs to prevent stack overflow.
 
 #### Methods
 
+Only one thread may write and only one thread may read at a time. Every method is `noexcept` when the construction and assignment it performs on `T` cannot throw. The overloads that take `const T&` need a copy constructible `T`.
+
 - `void emplace(Args&&... args) noexcept(SPSC_NoThrow_Type<T, Args...>);`
 
   Constructs type in place, and waits on the reader if the queue is full.
 
 - `void force_emplace(Args&&... args) noexcept(SPSC_NoThrow_Type<T, Args...>);`
 
-  Constructs type in place, and writes over the reader if the queue is full.
-
-  **Note: If writer surpasses reader, the entire queue will be erased. Use with caution.**
+  Constructs type in place without checking for space. See [Force methods](#force-methods).
 
 - `[[nodiscard]] bool try_emplace(Args&&... args) noexcept(SPSC_NoThrow_Type<T, Args...>);`
 
   Returns bool, and constructs type in place. Fails to write if the queue is full.
 
-- `void push(const T& val) noexcept(SPSC_NoThrow_Type<T>);`
+- `void push(const T& val) noexcept(SPSC_NoThrow_Type<T, const T&>);`
 
   Waits on the reader if the queue is full.
 
-- `void force_push(const T& val) noexcept(SPSC_NoThrow_Type<T>);`
+- `void force_push(const T& val) noexcept(SPSC_NoThrow_Type<T, const T&>);`
 
-  Writes over the reader if the queue is full.
+  Writes without checking for space. See [Force methods](#force-methods).
 
-  **Note: If writer surpasses reader, the entire queue will be erased. Use with caution.**
-
-- `[[nodiscard]] bool try_push(const T& val) noexcept(SPSC_NoThrow_Type<T>);`
+- `[[nodiscard]] bool try_push(const T& val) noexcept(SPSC_NoThrow_Type<T, const T&>);`
 
   Returns bool, and fails to write if the queue is full.
 
-- `void pop(T& val) noexcept(SPSC_NoThrow_Type<T>);`
+- `void pop(T& val) noexcept(SPSC_NoThrow_Assign<T>);`
 
   Waits on writer if the queue is empty.
 
-- `[[nodiscard]] bool try_pop(T& val) noexcept(SPSC_NoThrow_Type<T>);`
+- `[[nodiscard]] bool try_pop(T& val) noexcept(SPSC_NoThrow_Assign<T>);`
 
   Returns bool, and fails to read if the queue is empty.
 
 - `[[nodiscard]] std::size_t size() const noexcept;`
 
-  Returns the number of elements in the SPSC queue.
+  Returns the number of elements in the SPSC queue. The reader and the writer can rely on it as a snapshot. When a third thread calls it while the queue is in use, the result can be far off: a nearly empty queue can report nearly full.
 
 - `[[nodiscard]] bool empty() const noexcept;`
 
-  Checks whether the container is empty.
+  Checks whether the container is empty. The same limits apply as for `size()`.
 
 - `[[nodiscard]] std::size_t capacity() const noexcept;`
 
   Returns the number of elements that have been allocated.
+
+#### Force methods
+
+`force_emplace` and `force_push` skip the check for a full queue to save time, so correct use is up to the caller:
+
+- Make sure there is space before each call. Writing past the reader races with it and leaves the contents unspecified.
+- Do not mix them with `emplace`, `push`, `try_emplace` or `try_push` on the same queue. Those methods can then miss a full queue and overwrite unread elements, even if every forced write had space.
 
 ## Benchmarks
 
@@ -100,8 +107,9 @@ The linux kernel is v6.10.11-200.fc40.x86_64 and compiled with gcc version 14.2.
 Most important aspects of benchmarking:
 
 - Have at least two cores isolated with isolcpus enabled in Grub.
-- Compile with -DCMAKE_BUILD_TYPE=Release
-- Pass isolated cores ID number as an executable argument i.e. ./SPSC-Queue-Benchmark 2 3
+- Configure with -DCMAKE_BUILD_TYPE=Release -DSPSC_QUEUE_BUILD_BENCHMARKS=ON
+- Pass isolated cores ID number as an executable argument i.e. ./benchmarks/SPSC-Queue-Benchmark 2 3
+- Add --roundtrip to also measure the round trip time
 
 These benchmarks are the average of (11) iterations for a heap allocated queue.
 
@@ -127,13 +135,35 @@ In the future, I will download the Intel microcode drivers and get a deeper unde
 
 **Required C++20 or higher.**
 
-To build and install the shared library, run the commands below.
+The library is header only. To install the header and the CMake package, run the commands below.
 
 ```
     $ mkdir build && cd build
     $ cmake ..
     $ make
     $ sudo make install
+```
+
+Then use it from CMake:
+
+```cmake
+find_package(SPSC-Queue REQUIRED)
+target_link_libraries(my_app PRIVATE SPSC-Queue::SPSC-Queue)
+```
+
+Or add the source directory without installing:
+
+```cmake
+add_subdirectory(SPSC-Queue)
+target_link_libraries(my_app PRIVATE SPSC-Queue::SPSC-Queue)
+```
+
+To build and run the tests:
+
+```
+    $ cmake -S . -B build -DSPSC_QUEUE_BUILD_TESTS=ON
+    $ cmake --build build
+    $ ctest --test-dir build
 ```
 
 ## Sources
@@ -147,4 +177,4 @@ Inspiration for the SPSC Queue came from the following sources:
 
 ## License
 
-This software is distributed under the MIT license. Please read [LICENSE](https://github.com/drogalis/Flat-Map-RB-Tree/blob/main/LICENSE) for information on the software availability and distribution.
+This software is distributed under the MIT license. Please read [LICENSE](https://github.com/drogalis/SPSC-Queue/blob/main/LICENSE) for information on the software availability and distribution.

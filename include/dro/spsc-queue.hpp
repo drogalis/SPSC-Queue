@@ -18,19 +18,32 @@
 #include <concepts>    // for concept, requires
 #include <cstddef>     // for size_t
 #include <limits>      // for numeric_limits
+#include <memory>      // for std::allocator, std::allocator_traits
 #include <new>         // for std::hardware_destructive_interference_size
 #include <stdexcept>   // for std::logic_error
 #include <type_traits> // for std::is_default_constructible
 #include <utility>     // for forward
-#include <vector>      // for vector, allocator
+#include <vector>      // for vector
 
 namespace dro {
 
 namespace details {
 
-#ifdef __cpp_lib_hardware_interference_size
+// Keep the x86-64 layout independent of compiler tuning flags.
+#if !defined(_M_ARM64EC) &&                                                    \
+    (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
+static constexpr std::size_t cacheLineSize = 64;
+#elif defined(__cpp_lib_hardware_interference_size)
+// Preserve the target-specific layout on other architectures.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winterference-size"
+#endif
 static constexpr std::size_t cacheLineSize =
     std::hardware_destructive_interference_size;
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 #else
 static constexpr std::size_t cacheLineSize = 64;
 #endif
@@ -42,11 +55,14 @@ concept SPSC_Type =
     std::is_default_constructible_v<T> && std::is_nothrow_destructible_v<T> &&
     (std::is_move_assignable_v<T> || std::is_copy_assignable_v<T>);
 
+template <typename T>
+concept SPSC_NoThrow_Assign =
+    (std::is_move_assignable_v<T> ? std::is_nothrow_move_assignable_v<T>
+                                  : std::is_nothrow_assignable_v<T &, T &>);
+
 template <typename T, typename... Args>
 concept SPSC_NoThrow_Type =
-    std::is_nothrow_constructible_v<T, Args &&...> &&
-    ((std::is_nothrow_copy_assignable_v<T> && std::is_copy_assignable_v<T>) ||
-     (std::is_nothrow_move_assignable_v<T> && std::is_move_assignable_v<T>));
+    std::is_nothrow_constructible_v<T, Args &&...> && SPSC_NoThrow_Assign<T>;
 
 // Prevents Stack Overflow
 template <typename T, std::size_t N>
@@ -55,8 +71,14 @@ concept MAX_STACK_SIZE = (N <= (MAX_BYTES_ON_STACK / sizeof(T)));
 // Memory Allocated on the Heap (Default Option)
 template <SPSC_Type T, typename Allocator = std::allocator<T>>
 struct HeapBuffer {
+  // vector<bool> can put the producer's and consumer's slots in the same word.
+  using slot_type =
+      std::conditional_t<std::is_same_v<T, bool>, unsigned char, T>;
+  using slot_allocator = typename std::allocator_traits<
+      Allocator>::template rebind_alloc<slot_type>;
+
   const std::size_t capacity_;
-  std::vector<T, Allocator> buffer_;
+  std::vector<slot_type, slot_allocator> buffer_;
 
   static constexpr std::size_t padding = ((cacheLineSize - 1) / sizeof(T)) + 1;
   static constexpr std::size_t MAX_SIZE_T =
@@ -64,18 +86,20 @@ struct HeapBuffer {
 
   explicit HeapBuffer(const std::size_t capacity,
                       const Allocator &allocator = Allocator())
-      // +1 prevents live lock e.g. reader and writer share 1 slot for size 1
-      : capacity_(capacity + 1), buffer_(allocator) {
+      : capacity_(checked_capacity(capacity)),
+        buffer_(capacity_ + (2 * padding), slot_allocator(allocator)) {}
+
+  static std::size_t checked_capacity(std::size_t capacity) {
     if (capacity < 1) {
       throw std::logic_error("Capacity must be a positive number; Heap "
                              "allocations require capacity argument");
     }
     // (2 * padding) is for preventing cache contention between adjacent memory
-    if (capacity_ > MAX_SIZE_T - (2 * padding)) {
+    if (capacity > MAX_SIZE_T - (2 * padding) - 1) {
       throw std::overflow_error(
           "Capacity with padding exceeds std::size_t. Reduce size of queue.");
     }
-    buffer_.resize(capacity_ + (2 * padding));
+    return capacity + 1; // Leave one slot empty to distinguish full from empty.
   }
 
   ~HeapBuffer() = default;
@@ -118,18 +142,17 @@ template <details::SPSC_Type T, std::size_t N = 0,
   requires details::MAX_STACK_SIZE<T, N>
 class SPSCQueue
     : public std::conditional_t<N == 0, details::HeapBuffer<T, Allocator>,
-                                details::StackBuffer<T, N>> {
+                                details::StackBuffer<T, N, Allocator>> {
 private:
   using base_type =
       std::conditional_t<N == 0, details::HeapBuffer<T, Allocator>,
-                         details::StackBuffer<T, N>>;
-  static constexpr bool nothrow_v = details::SPSC_NoThrow_Type<T>;
+                         details::StackBuffer<T, N, Allocator>>;
 
   struct alignas(details::cacheLineSize) WriterCacheLine {
     std::atomic<std::size_t> writeIndex_{0};
     std::size_t readIndexCache_{0};
     // Reduces cache contention on very small queues
-    const size_t paddingCache_ = base_type::padding;
+    const std::size_t paddingCache_ = base_type::padding;
   } writer_;
 
   struct alignas(details::cacheLineSize) ReaderCacheLine {
@@ -155,8 +178,8 @@ public:
 
   template <typename... Args>
     requires std::constructible_from<T, Args &&...>
-  void
-  emplace(Args &&...args) noexcept(details::SPSC_NoThrow_Type<T, Args &&...>) {
+  void emplace(Args &&...args) noexcept(
+      noexcept(write_value(0, std::forward<Args>(args)...))) {
     const auto writeIndex = writer_.writeIndex_.load(std::memory_order_relaxed);
     const auto nextWriteIndex =
         (writeIndex == base_type::capacity_ - 1) ? 0 : writeIndex + 1;
@@ -173,7 +196,7 @@ public:
   template <typename... Args>
     requires std::constructible_from<T, Args &&...>
   void force_emplace(Args &&...args) noexcept(
-      details::SPSC_NoThrow_Type<T, Args &&...>) {
+      noexcept(write_value(0, std::forward<Args>(args)...))) {
     const auto writeIndex = writer_.writeIndex_.load(std::memory_order_relaxed);
     const auto nextWriteIndex =
         (writeIndex == base_type::capacity_ - 1) ? 0 : writeIndex + 1;
@@ -185,7 +208,7 @@ public:
   template <typename... Args>
     requires std::constructible_from<T, Args &&...>
   [[nodiscard]] bool try_emplace(Args &&...args) noexcept(
-      details::SPSC_NoThrow_Type<T, Args &&...>) {
+      noexcept(write_value(0, std::forward<Args>(args)...))) {
     const auto writeIndex = writer_.writeIndex_.load(std::memory_order_relaxed);
     const auto nextWriteIndex =
         (writeIndex == base_type::capacity_ - 1) ? 0 : writeIndex + 1;
@@ -203,34 +226,45 @@ public:
     return true;
   }
 
-  void push(const T &val) noexcept(nothrow_v) { emplace(val); }
+  void push(const T &val) noexcept(noexcept(emplace(val)))
+    requires std::constructible_from<T, const T &>
+  {
+    emplace(val);
+  }
 
   template <typename P>
     requires std::constructible_from<T, P &&>
-  void push(P &&val) noexcept(details::SPSC_NoThrow_Type<T, P &&>) {
+  void push(P &&val) noexcept(noexcept(emplace(std::forward<P>(val)))) {
     emplace(std::forward<P>(val));
   }
 
-  void force_push(const T &val) noexcept(nothrow_v) { force_emplace(val); }
+  void force_push(const T &val) noexcept(noexcept(force_emplace(val)))
+    requires std::constructible_from<T, const T &>
+  {
+    force_emplace(val);
+  }
 
   template <typename P>
     requires std::constructible_from<T, P &&>
-  void force_push(P &&val) noexcept(details::SPSC_NoThrow_Type<T, P &&>) {
+  void
+  force_push(P &&val) noexcept(noexcept(force_emplace(std::forward<P>(val)))) {
     force_emplace(std::forward<P>(val));
   }
 
-  [[nodiscard]] bool try_push(const T &val) noexcept(nothrow_v) {
+  [[nodiscard]] bool try_push(const T &val) noexcept(noexcept(try_emplace(val)))
+    requires std::constructible_from<T, const T &>
+  {
     return try_emplace(val);
   }
 
   template <typename P>
     requires std::constructible_from<T, P &&>
   [[nodiscard]] bool
-  try_push(P &&val) noexcept(details::SPSC_NoThrow_Type<T, P &&>) {
+  try_push(P &&val) noexcept(noexcept(try_emplace(std::forward<P>(val)))) {
     return try_emplace(std::forward<P>(val));
   }
 
-  void pop(T &val) noexcept(nothrow_v) {
+  void pop(T &val) noexcept(noexcept(read_value(0, val))) {
     const auto readIndex = reader_.readIndex_.load(std::memory_order_relaxed);
 
     // Loop while waiting for writer to enqueue
@@ -245,7 +279,7 @@ public:
     reader_.readIndex_.store(nextReadIndex, std::memory_order_release);
   }
 
-  [[nodiscard]] bool try_pop(T &val) noexcept(nothrow_v) {
+  [[nodiscard]] bool try_pop(T &val) noexcept(noexcept(read_value(0, val))) {
     const auto readIndex = reader_.readIndex_.load(std::memory_order_relaxed);
 
     // Check writer cache and if actually equal then fail to read
@@ -287,7 +321,8 @@ public:
 private:
   // Note: The "+ padding" is a constant offset used to prevent false sharing
   // with memory in front of the SPSC allocations
-  void read_value(std::size_t readIndex, T &val) noexcept(nothrow_v) {
+  void read_value(std::size_t readIndex, T &val) noexcept(
+      details::SPSC_NoThrow_Assign<T>) {
     if constexpr (std::is_move_assignable_v<T>) {
       val = std::move(base_type::buffer_[readIndex + base_type::padding]);
     } else {
@@ -296,8 +331,9 @@ private:
   }
 
   template <typename U>
-    requires(std::same_as<T, U>)
-  void write_value(std::size_t writeIndex, U &&val) noexcept(nothrow_v) {
+    requires(std::same_as<T, U> && std::is_assignable_v<T &, U &&>)
+  void write_value(std::size_t writeIndex,
+                   U &&val) noexcept(std::is_nothrow_assignable_v<T &, U &&>) {
     base_type::buffer_[writeIndex + writer_.paddingCache_] =
         std::forward<U>(val);
   }
@@ -310,7 +346,7 @@ private:
       base_type::buffer_[writeIndex + writer_.paddingCache_] =
           T(std::forward<Args>(args)...);
     } else {
-      T copyOnly{std::forward<Args>(args)...};
+      T copyOnly(std::forward<Args>(args)...);
       base_type::buffer_[writeIndex + writer_.paddingCache_] = copyOnly;
     }
   }

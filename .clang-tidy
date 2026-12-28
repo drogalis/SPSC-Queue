@@ -1,17 +1,15 @@
 Checks: 'cppcoreguidelines-*,
-clang-*
-concurrency-*
+clang-*,
+concurrency-*,
 performance-*,
 modernize-*,
 google-*,
-misc-*
+misc-*,
 cert-*,
 readability-*,
-portability-*
+portability-*,
 clang-analyzer-*,
 -modernize-use-trailing-return-type,
--misc-non-private-member-variables-in-classes,
-'
+-misc-non-private-member-variables-in-classes'
 
 WarningsAsErrors: false
-
