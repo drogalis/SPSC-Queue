@@ -398,12 +398,12 @@ bool selected(const Parts &p) {
   }
   if (set == "decision") {
     return p[0] == "dro" &&
-           contains(blocking ? "1,8,64,1024,65536" : "1,1024", p[3]) &&
+           contains(blocking ? "8,64,1024,65536" : "1024", p[3]) &&
            contains(blocking ? "8,64" : "8", p[4]);
   }
   return p[4] != "string" &&
-         contains(blocking ? "1,8,64,1024,65536,1048576,10000000"
-                           : "1,1024,1048576,10000000",
+         contains(blocking ? "8,64,1024,65536,1048576,10000000"
+                           : "1024,1048576,10000000",
                   p[3]);
 }
 
@@ -556,8 +556,8 @@ int main(int argc, char *argv[]) {
     printEnvironment();
     printHeader();
   }
-  const std::vector<std::size_t> heap{1,  2,     4,      8,         16,
-                                      64, 1'024, 65'536, 1'048'576, 10'000'000};
+  const std::vector<std::size_t> heap{2,     4,      8,         16,        64,
+                                      1'024, 65'536, 1'048'576, 10'000'000};
   runQueue<DroHeap>("dro", "heap", heap);
   runQueue<DroStack8>("dro", "stack", {8});
   runQueue<DroStack64>("dro", "stack", {64});
