@@ -23,5 +23,21 @@ find_package(Threads REQUIRED)
 add_executable(${PROJECT_NAME} spsc-queue-benchmark.cpp)
 target_link_libraries(${PROJECT_NAME} PRIVATE SPSC-Queue::SPSC-Queue Threads::Threads)
 
+# Mark optional third-party benchmark headers as SYSTEM so project warning
+# flags do not trigger on third-party code.
+foreach(_header IN ITEMS
+    "rigtorp/SPSCQueue.h"
+    "boost/lockfree/spsc_queue.hpp"
+    "folly/ProducerConsumerQueue.h"
+    "readerwriterqueue/readerwriterqueue.h")
+    string(MAKE_C_IDENTIFIER "${_header}" _var)
+    find_path(SPSC_QUEUE_BENCH_${_var}_INCLUDE_DIR "${_header}")
+    mark_as_advanced(SPSC_QUEUE_BENCH_${_var}_INCLUDE_DIR)
+    if(SPSC_QUEUE_BENCH_${_var}_INCLUDE_DIR)
+        target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE
+            "${SPSC_QUEUE_BENCH_${_var}_INCLUDE_DIR}")
+    endif()
+endforeach()
+
 include("${SPSC_QUEUE_ROOT_DIR}/cmake/CompilerWarnings.cmake")
 spsc_queue_set_warnings(${PROJECT_NAME})
