@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.os }} / ${{ matrix.cxx }} / ${{ matrix.build_type }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-26.04-arm]
+        cxx: [g++-15, clang++-21]
+        build_type: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DSPSC_QUEUE_BUILD_TESTS=ON
+          -DSPSC_QUEUE_BUILD_BENCHMARKS=ON
+          -DSPSC_QUEUE_BUILD_EXAMPLES=ON
+          -DSPSC_QUEUE_WERROR=ON
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: |
+          ctest --test-dir build --output-on-failure
+          ./build/examples/SPSCQueueExample
+
+  sanitizers:
+    name: ${{ matrix.os }} / ${{ matrix.cxx }} / ${{ matrix.sanitize }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-26.04-arm]
+        cxx: [g++-15, clang++-21]
+        sanitize: ["address,undefined", "thread"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DCMAKE_BUILD_TYPE=Debug
+          -DSPSC_QUEUE_BUILD_TESTS=ON
+          -DSPSC_QUEUE_WERROR=ON
+          -DSPSC_QUEUE_SANITIZE=${{ matrix.sanitize }}
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+          TSAN_OPTIONS: halt_on_error=1
+        run: ctest --test-dir build --output-on-failure
+
+  consumer:
+    name: Consumer / ${{ matrix.os }} / ${{ matrix.cxx }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-26.04-arm]
+        cxx: [g++-15, clang++-21]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and run via add_subdirectory
+        run: |
+          cmake -S tests/consumer -B build-sub -G Ninja \
+            -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DSPSC_QUEUE_USE_SUBDIRECTORY=ON
+          test -f build-sub/compile_commands.json
+          if grep -E ' (-W|-fsanitize=)' build-sub/compile_commands.json; then exit 1; fi
+          cmake --build build-sub
+          ./build-sub/spsc-queue-consumer
+      - name: Install and build via find_package
+        run: |
+          cmake -S . -B build-install -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          cmake --install build-install --prefix "$RUNNER_TEMP/spsc-prefix"
+          cmake -S tests/consumer -B build-pkg -G Ninja \
+            -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/spsc-prefix"
+          test -f build-pkg/compile_commands.json
+          if grep -E ' (-W|-fsanitize=)' build-pkg/compile_commands.json; then exit 1; fi
+          cmake --build build-pkg
+          ./build-pkg/spsc-queue-consumer
