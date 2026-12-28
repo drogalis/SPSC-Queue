@@ -24,6 +24,11 @@ struct size_t;
 #include <memory>    // for std::unique_ptr
 #include <stdexcept> // for std::logic_error
 
+#if !defined(_M_ARM64EC) &&                                                    \
+    (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
+static_assert(dro::details::cacheLineSize == 64);
+#endif
+
 int main() {
   // Functional Tests Emplace
   {

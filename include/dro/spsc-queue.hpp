@@ -29,9 +29,21 @@ namespace dro {
 
 namespace details {
 
-#ifdef __cpp_lib_hardware_interference_size
+// Keep the x86-64 layout independent of compiler tuning flags.
+#if !defined(_M_ARM64EC) &&                                                    \
+    (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
+static constexpr std::size_t cacheLineSize = 64;
+#elif defined(__cpp_lib_hardware_interference_size)
+// Preserve the target-specific layout on other architectures.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winterference-size"
+#endif
 static constexpr std::size_t cacheLineSize =
     std::hardware_destructive_interference_size;
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 #else
 static constexpr std::size_t cacheLineSize = 64;
 #endif
