@@ -37,7 +37,7 @@ It needs Linux and Python 3.8 or higher, without extra packages. Run these comma
 
 `--cores` takes the consumer core and the producer core. Use two isolated cores that share an L3 cache.
 
-By default it runs the main cases. To choose others, pass options to the benchmark, for example `--benchmark-options="--set=full --test=try --message=8,64"`.
+By default it runs the main cases. To choose others, pass options to the benchmark, for example `--benchmark-options="--set=full --queue=dro --test=try --message=8,64"`. Keep `--queue=dro`, or other installed queues are measured too and count towards the average.
 
 ### How to read the result
 
@@ -49,4 +49,4 @@ By default it runs the main cases. To choose others, pass options to the benchma
 | `noise` | how much the two builds of the old version differ |
 | `verdict` | `faster` or `slower` only if the range excludes 1 and the difference is larger than 2 % and than the noise |
 
-If a case is slower, build the new version with the two `-falign` flags too and race it against the aligned old version. If the difference is gone, it came from where the compiler put the code and not from your change.
+If a case is slower, build the new version with the two `-falign` flags too and race it against the aligned old version. If the difference is gone, it probably came from where the compiler put the code and not from your change.
