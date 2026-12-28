@@ -29,3 +29,10 @@ if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
 endif()
 
 add_test(NAME ${PROJECT_NAME} COMMAND ${PROJECT_NAME})
+
+add_executable(SPSCQueueThreadsTests spsc-queue-threads-test.cpp)
+target_link_libraries(SPSCQueueThreadsTests PRIVATE SPSC-Queue::SPSC-Queue Threads::Threads)
+spsc_queue_set_warnings(SPSCQueueThreadsTests)
+spsc_queue_enable_sanitizers(SPSCQueueThreadsTests)
+add_test(NAME SPSCQueueThreadsTests COMMAND SPSCQueueThreadsTests)
+set_tests_properties(SPSCQueueThreadsTests PROPERTIES TIMEOUT 10)
