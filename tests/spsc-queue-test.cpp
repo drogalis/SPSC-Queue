@@ -25,6 +25,7 @@ struct size_t;
 #include <limits>
 #include <memory> // for std::unique_ptr
 #include <memory_resource>
+#include <queue>
 #include <stdexcept> // for std::logic_error
 #include <string>
 #include <type_traits>
@@ -51,10 +52,56 @@ template <typename T> void test_move_only() {
   static_assert(!requires(Queue &q, const T &v) { q.force_push(v); });
 }
 
+void test_sequences(std::size_t capacity) {
+  // Two bits per operation. Checking each prefix covers shorter sequences too.
+  constexpr int length = 8;
+  for (int sequence = 0; sequence < (1 << (2 * length)); ++sequence) {
+    dro::SPSCQueue<int> queue(capacity);
+    std::queue<int> reference;
+    int value{};
+    for (int step = 0; step < length; ++step) {
+      const int op = (sequence >> (2 * step)) & 3;
+      if (op < 2) {
+        const bool space = reference.size() < capacity;
+        if (op == 0 && space) {
+          queue.push(step);
+        } else {
+          assert(queue.try_push(step) == space);
+        }
+        if (space) {
+          reference.push(step);
+        }
+      } else {
+        const bool available = !reference.empty();
+        if (op == 2 && available) {
+          queue.pop(value);
+        } else {
+          assert(queue.try_pop(value) == available);
+        }
+        if (available) {
+          assert(value == reference.front());
+          reference.pop();
+        }
+      }
+      assert(queue.size() == reference.size());
+      assert(queue.empty() == reference.empty());
+    }
+    while (!reference.empty()) {
+      assert(queue.try_pop(value));
+      assert(value == reference.front());
+      reference.pop();
+    }
+    assert(queue.empty());
+  }
+}
+
 int main() {
   test_const_push<std::string>();
   test_const_push<std::vector<int>>();
   test_move_only<std::unique_ptr<int>>();
+  for (std::size_t capacity = 1; capacity <= 3; ++capacity) {
+    test_sequences(capacity);
+  }
 
   // A non-throwing copy assignment does not protect a throwing move assignment.
   {
