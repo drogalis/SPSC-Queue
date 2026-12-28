@@ -40,6 +40,19 @@ int main() {
     }
   }
 
+  // Heap slots need no copy or move constructor.
+  {
+    struct Immobile {
+      Immobile() = default;
+      Immobile(const Immobile &) = delete;
+      Immobile &operator=(const Immobile &) = default;
+    };
+    dro::SPSCQueue<Immobile> queue(1);
+    queue.emplace();
+    Immobile item;
+    assert(queue.try_pop(item));
+  }
+
   // Functional Tests Emplace
   {
     const int size{10};

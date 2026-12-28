@@ -77,9 +77,8 @@ struct HeapBuffer {
 
   explicit HeapBuffer(const std::size_t capacity,
                       const Allocator &allocator = Allocator())
-      : capacity_(checked_capacity(capacity)), buffer_(allocator) {
-    buffer_.resize(capacity_ + (2 * padding));
-  }
+      : capacity_(checked_capacity(capacity)),
+        buffer_(capacity_ + (2 * padding), allocator) {}
 
   static std::size_t checked_capacity(std::size_t capacity) {
     if (capacity < 1) {
