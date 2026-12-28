@@ -12,15 +12,15 @@
 
 #undef NDEBUG // Keep assertions active in Release builds.
 
-#include <cassert>   // for assert
+#include <cassert> // for assert
+#include <cmath>
 #include <iostream>  // for operator<<, basic_ostream, char_traits, cout
 #include <memory>    // for std::unique_ptr
 #include <stdexcept> // for std::logic_error
 
 #include <dro/spsc-queue.hpp> // for dro::SPSCQueue
 
-int main(int argc, char *argv[]) {
-
+int main() {
   // Functional Tests Emplace
   {
     const int size{10};
@@ -381,7 +381,7 @@ int main(int argc, char *argv[]) {
       LargeObject(int id) {
         data[0] = id;
         values[0] = id * 1.5;
-        buffer[0] = 'A' + (id % 26);
+        buffer[0] = static_cast<char>('A' + (id % 26));
       }
     };
 
@@ -397,7 +397,7 @@ int main(int argc, char *argv[]) {
     for (int i = 0; i < size; i++) {
       queue.pop(val);
       assert(val.data[0] == i);
-      assert(val.values[0] == i * 1.5);
+      assert(std::abs(val.values[0] - i * 1.5) < 1e-12);
       assert(val.buffer[0] == 'A' + (i % 26));
     }
     assert(queue.empty());
@@ -628,14 +628,14 @@ int main(int argc, char *argv[]) {
     struct NonTrivial {
       std::vector<int> data;
       NonTrivial() : data{1, 2, 3} {}
-      NonTrivial(int n) : data(n, 42) {}
+      NonTrivial(std::size_t n) : data(n, 42) {}
     };
 
     const int size{5};
     dro::SPSCQueue<NonTrivial> queue{size};
     NonTrivial val;
 
-    queue.emplace(10);
+    queue.emplace(10u);
     queue.push(NonTrivial(5));
 
     queue.pop(val);
