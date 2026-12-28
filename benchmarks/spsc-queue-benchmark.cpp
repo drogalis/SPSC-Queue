@@ -16,6 +16,7 @@
 //   ./SPSC-Queue-Benchmark 2 3 --roundtrip     also measures round trips
 //   ./SPSC-Queue-Benchmark 2 3 --queue=dro --capacity=1024
 //   ./SPSC-Queue-Benchmark 2 3 --set=decision  the main cases of dro only
+//   ./SPSC-Queue-Benchmark 2 3 --set=full --queue=dro --test=try --message=8,64
 
 #include <algorithm>   // for equal, max, min, sort
 #include <array>       // for array
@@ -510,6 +511,7 @@ void runQueue(const char *queue, const char *storage,
               const std::vector<std::size_t> &capacities) {
   runTest<Queue, Test::Blocking>(kMessages, {queue, storage, "blocking"},
                                  capacities);
+  runTest<Queue, Test::Try>(kMessages, {queue, storage, "try"}, capacities);
   runTest<Queue, Test::RoundTrip>(kMessages, {queue, storage, "roundtrip"},
                                   capacities);
 }
