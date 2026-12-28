@@ -105,8 +105,9 @@ The linux kernel is v6.10.11-200.fc40.x86_64 and compiled with gcc version 14.2.
 Most important aspects of benchmarking:
 
 - Have at least two cores isolated with isolcpus enabled in Grub.
-- Compile with -DCMAKE_BUILD_TYPE=Release
-- Pass isolated cores ID number as an executable argument i.e. ./SPSC-Queue-Benchmark 2 3
+- Configure with -DCMAKE_BUILD_TYPE=Release -DSPSC_QUEUE_BUILD_BENCHMARKS=ON
+- Pass isolated cores ID number as an executable argument i.e. ./benchmarks/SPSC-Queue-Benchmark 2 3
+- Add --roundtrip to also measure the round trip time
 
 These benchmarks are the average of (11) iterations for a heap allocated queue.
 
@@ -132,13 +133,35 @@ In the future, I will download the Intel microcode drivers and get a deeper unde
 
 **Required C++20 or higher.**
 
-To build and install the shared library, run the commands below.
+The library is header only. To install the header and the CMake package, run the commands below.
 
 ```
     $ mkdir build && cd build
     $ cmake ..
     $ make
     $ sudo make install
+```
+
+Then use it from CMake:
+
+```cmake
+find_package(SPSC-Queue REQUIRED)
+target_link_libraries(my_app PRIVATE SPSC-Queue::SPSC-Queue)
+```
+
+Or add the source directory without installing:
+
+```cmake
+add_subdirectory(SPSC-Queue)
+target_link_libraries(my_app PRIVATE SPSC-Queue::SPSC-Queue)
+```
+
+To build and run the tests:
+
+```
+    $ cmake -S . -B build -DSPSC_QUEUE_BUILD_TESTS=ON
+    $ cmake --build build
+    $ ctest --test-dir build
 ```
 
 ## Sources
