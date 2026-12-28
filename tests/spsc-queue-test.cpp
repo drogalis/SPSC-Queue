@@ -22,8 +22,10 @@ struct size_t;
 #include <cmath>
 #include <iostream> // for operator<<, basic_ostream, char_traits, cout
 #include <limits>
-#include <memory>    // for std::unique_ptr
+#include <memory> // for std::unique_ptr
+#include <memory_resource>
 #include <stdexcept> // for std::logic_error
+#include <type_traits>
 
 #if !defined(_M_ARM64EC) &&                                                    \
     (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
@@ -31,6 +33,15 @@ static_assert(dro::details::cacheLineSize == 64);
 #endif
 
 int main() {
+  // Heap bool slots must be independently addressable and keep the allocator.
+  {
+    std::pmr::monotonic_buffer_resource resource;
+    dro::SPSCQueue<bool, 0, std::pmr::polymorphic_allocator<bool>> queue(
+        2, &resource);
+    static_assert(std::is_lvalue_reference_v<decltype(queue.buffer_[0])>);
+    assert(queue.buffer_.get_allocator().resource() == &resource);
+  }
+
   // The extra slot must not wrap the capacity to zero.
   {
     try {

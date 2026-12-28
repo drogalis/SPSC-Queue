@@ -68,8 +68,14 @@ concept MAX_STACK_SIZE = (N <= (MAX_BYTES_ON_STACK / sizeof(T)));
 // Memory Allocated on the Heap (Default Option)
 template <SPSC_Type T, typename Allocator = std::allocator<T>>
 struct HeapBuffer {
+  // vector<bool> can put the producer's and consumer's slots in the same word.
+  using slot_type =
+      std::conditional_t<std::is_same_v<T, bool>, unsigned char, T>;
+  using slot_allocator = typename std::allocator_traits<
+      Allocator>::template rebind_alloc<slot_type>;
+
   const std::size_t capacity_;
-  std::vector<T, Allocator> buffer_;
+  std::vector<slot_type, slot_allocator> buffer_;
 
   static constexpr std::size_t padding = ((cacheLineSize - 1) / sizeof(T)) + 1;
   static constexpr std::size_t MAX_SIZE_T =
@@ -78,7 +84,7 @@ struct HeapBuffer {
   explicit HeapBuffer(const std::size_t capacity,
                       const Allocator &allocator = Allocator())
       : capacity_(checked_capacity(capacity)),
-        buffer_(capacity_ + (2 * padding), allocator) {}
+        buffer_(capacity_ + (2 * padding), slot_allocator(allocator)) {}
 
   static std::size_t checked_capacity(std::size_t capacity) {
     if (capacity < 1) {
