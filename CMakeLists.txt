@@ -1,20 +1,15 @@
 cmake_minimum_required(VERSION 3.20)
-project(SPSC-Queue)
+project(SPSC-Queue LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 23)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(GNUInstallDirs)
-
-include_directories(${CMAKE_CURRENT_SOURCE_DIR})
-
-cmake_path(GET CMAKE_CURRENT_SOURCE_DIR PARENT_PATH PARENT_DIR)
 
 add_library(${PROJECT_NAME} INTERFACE)
 
+target_compile_features(${PROJECT_NAME} INTERFACE cxx_std_20)
+
 target_include_directories(${PROJECT_NAME} INTERFACE
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:include>)
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
 # ------------------------------
 # Install library
