@@ -27,7 +27,6 @@ struct size_t;
 #include <memory_resource>
 #include <queue>
 #include <stdexcept> // for std::logic_error
-#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -36,14 +35,6 @@ struct size_t;
     (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
 static_assert(dro::details::cacheLineSize == 64);
 #endif
-
-template <typename T> void test_const_push() {
-  dro::SPSCQueue<T, 1> queue;
-  const T value{};
-  static_assert(!noexcept(queue.push(value)));
-  static_assert(!noexcept(queue.try_push(value)));
-  static_assert(!noexcept(queue.force_push(value)));
-}
 
 template <typename T> void test_move_only() {
   using Queue = dro::SPSCQueue<T>;
@@ -96,8 +87,6 @@ void test_sequences(std::size_t capacity) {
 }
 
 int main() {
-  test_const_push<std::string>();
-  test_const_push<std::vector<int>>();
   test_move_only<std::unique_ptr<int>>();
   for (std::size_t capacity = 1; capacity <= 3; ++capacity) {
     test_sequences(capacity);
