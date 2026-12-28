@@ -26,13 +26,23 @@ struct size_t;
 #include <memory> // for std::unique_ptr
 #include <memory_resource>
 #include <stdexcept> // for std::logic_error
+#include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #if !defined(_M_ARM64EC) &&                                                    \
     (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
 static_assert(dro::details::cacheLineSize == 64);
 #endif
+
+template <typename T> void test_const_push() {
+  dro::SPSCQueue<T, 1> queue;
+  const T value{};
+  static_assert(!noexcept(queue.push(value)));
+  static_assert(!noexcept(queue.try_push(value)));
+  static_assert(!noexcept(queue.force_push(value)));
+}
 
 template <typename T> void test_move_only() {
   using Queue = dro::SPSCQueue<T>;
@@ -42,7 +52,46 @@ template <typename T> void test_move_only() {
 }
 
 int main() {
+  test_const_push<std::string>();
+  test_const_push<std::vector<int>>();
   test_move_only<std::unique_ptr<int>>();
+
+  // A non-throwing copy assignment does not protect a throwing move assignment.
+  {
+    struct ThrowingMove {
+      ThrowingMove &operator=(const ThrowingMove &) = default;
+      ThrowingMove &operator=(ThrowingMove &&) {
+        throw std::runtime_error("move");
+      }
+    };
+    dro::SPSCQueue<ThrowingMove, 1> queue;
+    ThrowingMove value;
+    static_assert(!noexcept(queue.emplace()));
+    static_assert(!noexcept(queue.try_emplace()));
+    static_assert(!noexcept(queue.force_emplace()));
+    static_assert(!noexcept(queue.pop(value)));
+    static_assert(!noexcept(queue.try_pop(value)));
+    try {
+      queue.emplace();
+      assert(false);
+    } catch (const std::runtime_error &) {
+      assert(queue.empty());
+    }
+  }
+
+  // Neither direct rvalue assignment nor pop constructs a T.
+  {
+    struct ThrowingCtor {
+      ThrowingCtor() noexcept(false) {}
+      ThrowingCtor(ThrowingCtor &&) noexcept(false) {}
+      ThrowingCtor &operator=(ThrowingCtor &&) = default;
+    };
+    dro::SPSCQueue<ThrowingCtor, 1> queue;
+    ThrowingCtor value;
+    static_assert(noexcept(queue.push(std::move(value))));
+    static_assert(noexcept(queue.pop(value)));
+    static_assert(noexcept(queue.try_pop(value)));
+  }
 
   // Heap bool slots must be independently addressable and keep the allocator.
   {

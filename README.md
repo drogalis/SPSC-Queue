@@ -44,6 +44,8 @@ Note: Stack allocation size hard coded at 2MBs to prevent stack overflow.
 
 #### Methods
 
+Only one thread may write and only one thread may read at a time. Every method is `noexcept` when the construction and assignment it performs on `T` cannot throw. The overloads that take `const T&` need a copy constructible `T`.
+
 - `void emplace(Args&&... args) noexcept(SPSC_NoThrow_Type<T, Args...>);`
 
   Constructs type in place, and waits on the reader if the queue is full.
@@ -58,25 +60,25 @@ Note: Stack allocation size hard coded at 2MBs to prevent stack overflow.
 
   Returns bool, and constructs type in place. Fails to write if the queue is full.
 
-- `void push(const T& val) noexcept(SPSC_NoThrow_Type<T>);`
+- `void push(const T& val) noexcept(SPSC_NoThrow_Type<T, const T&>);`
 
   Waits on the reader if the queue is full.
 
-- `void force_push(const T& val) noexcept(SPSC_NoThrow_Type<T>);`
+- `void force_push(const T& val) noexcept(SPSC_NoThrow_Type<T, const T&>);`
 
   Writes over the reader if the queue is full.
 
   **Note: If writer surpasses reader, the entire queue will be erased. Use with caution.**
 
-- `[[nodiscard]] bool try_push(const T& val) noexcept(SPSC_NoThrow_Type<T>);`
+- `[[nodiscard]] bool try_push(const T& val) noexcept(SPSC_NoThrow_Type<T, const T&>);`
 
   Returns bool, and fails to write if the queue is full.
 
-- `void pop(T& val) noexcept(SPSC_NoThrow_Type<T>);`
+- `void pop(T& val) noexcept(SPSC_NoThrow_Assign<T>);`
 
   Waits on writer if the queue is empty.
 
-- `[[nodiscard]] bool try_pop(T& val) noexcept(SPSC_NoThrow_Type<T>);`
+- `[[nodiscard]] bool try_pop(T& val) noexcept(SPSC_NoThrow_Assign<T>);`
 
   Returns bool, and fails to read if the queue is empty.
 
