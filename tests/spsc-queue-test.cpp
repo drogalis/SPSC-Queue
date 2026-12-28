@@ -36,6 +36,16 @@ struct size_t;
 static_assert(dro::details::cacheLineSize == 64);
 #endif
 
+// Copying a vector can throw, so pushing a const one can throw as well. Checked
+// when this compiles, never called.
+[[maybe_unused]] static void
+test_const_push(dro::SPSCQueue<std::vector<int>> &queue,
+                const std::vector<int> &value) {
+  static_assert(!noexcept(queue.push(value)));
+  static_assert(!noexcept(queue.try_push(value)));
+  static_assert(!noexcept(queue.force_push(value)));
+}
+
 template <typename T> void test_move_only() {
   using Queue = dro::SPSCQueue<T>;
   static_assert(!requires(Queue &q, const T &v) { q.push(v); });
