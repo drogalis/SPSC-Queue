@@ -16,12 +16,6 @@ target_include_directories(${PROJECT_NAME} INTERFACE
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>)
 
-include(cmake/CompilerWarnings.cmake)
-include(cmake/Sanitizers.cmake)
-
-myproject_set_project_warnings(${PROJECT_NAME} TRUE "X" "" "" "X")
-myproject_enable_sanitizers(${PROJECT_NAME} TRUE TRUE TRUE FALSE FALSE)
-
 # ------------------------------
 # Install library
 export(
