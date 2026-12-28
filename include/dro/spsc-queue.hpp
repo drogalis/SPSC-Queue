@@ -331,7 +331,7 @@ private:
       base_type::buffer_[writeIndex + writer_.paddingCache_] =
           T(std::forward<Args>(args)...);
     } else {
-      T copyOnly{std::forward<Args>(args)...};
+      T copyOnly(std::forward<Args>(args)...);
       base_type::buffer_[writeIndex + writer_.paddingCache_] = copyOnly;
     }
   }

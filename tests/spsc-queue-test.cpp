@@ -20,6 +20,7 @@ struct size_t;
 
 #include <cassert> // for assert
 #include <cmath>
+#include <initializer_list>
 #include <iostream> // for operator<<, basic_ostream, char_traits, cout
 #include <limits>
 #include <memory> // for std::unique_ptr
@@ -81,6 +82,20 @@ int main() {
     queue.emplace();
     Immobile item;
     assert(queue.try_pop(item));
+  }
+
+  // Copy-only emplacement must use the constructor checked by its constraint.
+  {
+    struct CopyOnly {
+      CopyOnly() = default;
+      CopyOnly(int, int) noexcept {}
+      CopyOnly(std::initializer_list<int>) = delete;
+      CopyOnly &operator=(const CopyOnly &) = default;
+      CopyOnly &operator=(CopyOnly &&) = delete;
+    };
+    dro::SPSCQueue<CopyOnly, 1> queue;
+    queue.emplace(1, 2);
+    assert(queue.size() == 1);
   }
 
   // Stack queues accept the supplied allocator without allocating.
