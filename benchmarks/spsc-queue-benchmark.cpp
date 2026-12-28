@@ -219,12 +219,13 @@ template <typename Message, Test test, typename Queue>
   }
 }
 
-// Produces `count` messages, or in the round trip sends back what it was sent.
+// Produces the messages [first, last), or in the round trip sends back what it
+// was sent.
 template <typename Message, Test test, typename Queue>
 [[gnu::noinline]] void produce(Queue &queue, std::optional<Queue> &requests,
-                               std::size_t count) {
+                               std::size_t first, std::size_t last) {
   [[maybe_unused]] typename Message::Type value{};
-  for (std::size_t i{}; i != count; ++i) {
+  for (std::size_t i = first; i != last; ++i) {
     if constexpr (test == Test::RoundTrip) {
       pop<test>(*requests, value);
       push<test>(queue, std::as_const(value));
@@ -235,21 +236,21 @@ template <typename Message, Test test, typename Queue>
 }
 
 // Returns the nanoseconds that the consumer needs for `count` messages, after a
-// warm-up of two laps of the queue. Round trips take far longer than one-way
-// messages, so in huge queues, which touch() already filled, they stop early.
+// warm-up. The queue starts half full: in huge queues the speed depends on how
+// far the consumer is behind the producer, and that would otherwise be chance.
 template <typename Message, Test test, typename Queue>
 double measure(Queue &queue, std::optional<Queue> &requests,
                std::size_t count) {
   const std::size_t lap = queue.capacity() + 1;
-  const std::size_t most = test == Test::RoundTrip ? 100'000 : 2 * lap;
-  const std::size_t begin =
-      std::max<std::size_t>(std::min(2 * lap, most), 10'000);
+  const std::size_t half = test == Test::RoundTrip ? 0 : queue.capacity() / 2;
+  const std::size_t begin = std::clamp<std::size_t>(2 * lap, 10'000, 100'000);
   const std::size_t end = begin + count;
   // One more lap keeps the producer busy until the clock has stopped
   const std::size_t total = test == Test::RoundTrip ? end : end + lap;
   std::chrono::duration<double, std::nano> elapsed{};
   std::latch start{2};
 
+  produce<Message, test>(queue, requests, 0, half);
   std::thread consumer([&] {
     pin(cores[0]);
     start.arrive_and_wait();
@@ -260,7 +261,7 @@ double measure(Queue &queue, std::optional<Queue> &requests,
     consume<Message, test>(queue, requests, end, total);
   });
   start.arrive_and_wait();
-  produce<Message, test>(queue, requests, total);
+  produce<Message, test>(queue, requests, half, total);
   consumer.join();
   return elapsed.count();
 }
