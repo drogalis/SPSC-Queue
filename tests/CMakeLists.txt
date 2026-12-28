@@ -24,8 +24,8 @@ include("${SPSC_QUEUE_ROOT_DIR}/cmake/Sanitizers.cmake")
 spsc_queue_set_warnings(${PROJECT_NAME})
 spsc_queue_enable_sanitizers(${PROJECT_NAME})
 
-# we cannot analyse results without gcov
-# find_program(GCOV_PATH gcov)
-# if(NOT GCOV_PATH)
-#   message(FATAL_ERROR "Code coverage analysis requires gcov!")
-# endif()
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    enable_testing()
+endif()
+
+add_test(NAME ${PROJECT_NAME} COMMAND ${PROJECT_NAME})
