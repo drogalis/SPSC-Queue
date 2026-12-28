@@ -556,15 +556,11 @@ int main() {
   // Large Object Testing
   {
     struct LargeObject {
-      int data[100];
-      double values[50];
-      char buffer[256];
+      int data[100]{};
+      double values[50]{};
+      char buffer[256]{};
 
-      LargeObject() {
-        data[0] = 0;
-        values[0] = 0.0;
-        buffer[0] = '\0';
-      }
+      LargeObject() = default;
 
       LargeObject(int id) {
         data[0] = id;
