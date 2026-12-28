@@ -106,9 +106,10 @@ template <typename T> struct BoostQueue {
 #if __has_include(<folly/ProducerConsumerQueue.h>)
 #include <folly/ProducerConsumerQueue.h>
 template <typename T> struct FollyQueue : folly::ProducerConsumerQueue<T> {
-  explicit FollyQueue(std::size_t capacity) // a queue of size n holds n - 1
-      : folly::ProducerConsumerQueue<T>(
-            static_cast<std::uint32_t>(capacity + 1)) {}
+  using Base = folly::ProducerConsumerQueue<T>;
+  // In older versions of Folly a queue of size n only holds n - 1 messages
+  explicit FollyQueue(std::size_t capacity)
+      : Base(static_cast<std::uint32_t>(capacity + 2 - Base(2).capacity())) {}
   bool try_push(const T &value) { return this->write(value); }
   bool try_pop(T &value) { return this->read(value); }
 };
