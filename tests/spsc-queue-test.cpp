@@ -12,13 +12,17 @@
 
 #undef NDEBUG // Keep assertions active in Release builds.
 
+// The header must work on its own, without a visible global size_t.
+namespace dro {
+struct size_t;
+}
+#include <dro/spsc-queue.hpp>
+
 #include <cassert> // for assert
 #include <cmath>
 #include <iostream>  // for operator<<, basic_ostream, char_traits, cout
 #include <memory>    // for std::unique_ptr
 #include <stdexcept> // for std::logic_error
-
-#include <dro/spsc-queue.hpp> // for dro::SPSCQueue
 
 int main() {
   // Functional Tests Emplace

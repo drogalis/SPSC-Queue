@@ -18,11 +18,12 @@
 #include <concepts>    // for concept, requires
 #include <cstddef>     // for size_t
 #include <limits>      // for numeric_limits
+#include <memory>      // for std::allocator, std::allocator_traits
 #include <new>         // for std::hardware_destructive_interference_size
 #include <stdexcept>   // for std::logic_error
 #include <type_traits> // for std::is_default_constructible
 #include <utility>     // for forward
-#include <vector>      // for vector, allocator
+#include <vector>      // for vector
 
 namespace dro {
 
@@ -129,7 +130,7 @@ private:
     std::atomic<std::size_t> writeIndex_{0};
     std::size_t readIndexCache_{0};
     // Reduces cache contention on very small queues
-    const size_t paddingCache_ = base_type::padding;
+    const std::size_t paddingCache_ = base_type::padding;
   } writer_;
 
   struct alignas(details::cacheLineSize) ReaderCacheLine {
