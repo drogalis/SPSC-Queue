@@ -486,7 +486,9 @@ void runCase(const Parts &p, std::size_t bytes, double (*run)(Case &)) {
 // ------------------------------------------------------------ List of cases
 
 template <typename... Message> struct Messages {};
-constexpr Messages<Number<4>, Number<8>, Number<64>, Number<256>> kMessages;
+constexpr Messages<Number<4>, Number<8>, Number<16>, Number<32>, Number<64>,
+                   Number<128>, Number<256>>
+    kMessages;
 
 template <template <typename> class Queue, Test test, typename... Message>
 void runTest(Messages<Message...>, const Parts &names,
