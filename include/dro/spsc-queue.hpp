@@ -317,7 +317,7 @@ private:
   }
 
   template <typename U>
-    requires(std::same_as<T, U>)
+    requires(std::same_as<T, U> && std::is_assignable_v<T &, U &&>)
   void write_value(std::size_t writeIndex, U &&val) noexcept(nothrow_v) {
     base_type::buffer_[writeIndex + writer_.paddingCache_] =
         std::forward<U>(val);

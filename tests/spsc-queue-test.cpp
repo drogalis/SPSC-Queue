@@ -26,6 +26,7 @@ struct size_t;
 #include <memory_resource>
 #include <stdexcept> // for std::logic_error
 #include <type_traits>
+#include <utility>
 
 #if !defined(_M_ARM64EC) &&                                                    \
     (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64))
@@ -49,6 +50,24 @@ int main() {
       assert(false);
     } catch (const std::overflow_error &) {
     }
+  }
+
+  // An rvalue can be constructed even if move assignment is deleted.
+  {
+    struct CopyAssign {
+      int value{};
+      CopyAssign() = default;
+      CopyAssign(CopyAssign &&) = default;
+      CopyAssign &operator=(const CopyAssign &) = default;
+      CopyAssign &operator=(CopyAssign &&) = delete;
+    };
+    dro::SPSCQueue<CopyAssign, 1> queue;
+    CopyAssign item;
+    item.value = 42;
+    queue.push(std::move(item));
+    CopyAssign result;
+    queue.pop(result);
+    assert(result.value == 42);
   }
 
   // Heap slots need no copy or move constructor.
