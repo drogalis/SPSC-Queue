@@ -5,10 +5,12 @@ and [Rigtorp SPSCQueue](https://github.com/rigtorp/SPSCQueue).
 
 ## Table of Contents
 
+- [Usage](#Usage)
 - [Benchmarks](#Benchmarks)
 - [Implementation](#Implementation)
 - [Installing](#Installing)
 - [Sources](#Sources)
+- [License](#License)
 
 ## Usage
 
@@ -175,4 +177,4 @@ Inspiration for the SPSC Queue came from the following sources:
 
 ## License
 
-This software is distributed under the MIT license. Please read [LICENSE](https://github.com/drogalis/Flat-Map-RB-Tree/blob/main/LICENSE) for information on the software availability and distribution.
+This software is distributed under the MIT license. Please read [LICENSE](https://github.com/drogalis/SPSC-Queue/blob/main/LICENSE) for information on the software availability and distribution.
