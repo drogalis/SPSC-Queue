@@ -21,7 +21,7 @@
 // utilities/horse_race_queue_improvements.py uses this program to compare two
 // versions of the header. See utilities/README.md.
 
-#include <algorithm>   // for equal, max, min, sort
+#include <algorithm>   // for clamp, min, sort
 #include <array>       // for array
 #include <charconv>    // for from_chars
 #include <chrono>      // for steady_clock, duration
@@ -47,27 +47,28 @@
 #include <signal.h>  // for signal, SIGALRM
 #include <unistd.h>  // for alarm, write, _exit
 
-// ----------------------------------------------------------------- Adapters
+// ----------------------------------------------------------- Queue adapters
 // Every queue has try_push(value), try_pop(value) and capacity(). If it also
 // has push(value) and pop(value), they must block; else try_ is retried.
 
 #include "dro/spsc-queue.hpp"
-template <typename T, std::size_t N = 0> struct Dro : dro::SPSCQueue<T, N> {
-  explicit Dro(std::size_t capacity)
-    requires(N == 0)
-      : dro::SPSCQueue<T, N>(capacity) {}
-  explicit Dro(std::size_t /* is N */)
-    requires(N > 0)
+template <typename T, std::size_t StackCapacity = 0>
+struct DroQueue : dro::SPSCQueue<T, StackCapacity> {
+  explicit DroQueue(std::size_t capacity)
+    requires(StackCapacity == 0)
+      : dro::SPSCQueue<T, StackCapacity>(capacity) {}
+  explicit DroQueue(std::size_t /* is StackCapacity */)
+    requires(StackCapacity > 0)
   {}
 };
-template <typename T> using DroHeap = Dro<T>;
-template <typename T> using DroStack8 = Dro<T, 8>;
-template <typename T> using DroStack64 = Dro<T, 64>;
-template <typename T> using DroStack1024 = Dro<T, 1024>;
+template <typename T> using DroHeapQueue = DroQueue<T>;
+template <typename T> using DroStackQueue8 = DroQueue<T, 8>;
+template <typename T> using DroStackQueue64 = DroQueue<T, 64>;
+template <typename T> using DroStackQueue1024 = DroQueue<T, 1024>;
 
 #if __has_include(<rigtorp/SPSCQueue.h>)
 #include <rigtorp/SPSCQueue.h>
-template <typename T> struct Rigtorp : rigtorp::SPSCQueue<T> {
+template <typename T> struct RigtorpQueue : rigtorp::SPSCQueue<T> {
   using rigtorp::SPSCQueue<T>::SPSCQueue;
   bool try_pop(T &value) {
     T *front = this->front();
@@ -82,7 +83,8 @@ template <typename T> struct Rigtorp : rigtorp::SPSCQueue<T> {
 
 #if __has_include(<readerwriterqueue/readerwriterqueue.h>)
 #include <readerwriterqueue/readerwriterqueue.h>
-template <typename T> struct Moodycamel : moodycamel::ReaderWriterQueue<T> {
+template <typename T>
+struct MoodycamelQueue : moodycamel::ReaderWriterQueue<T> {
   using moodycamel::ReaderWriterQueue<T>::ReaderWriterQueue;
   bool try_push(const T &value) { return this->try_enqueue(value); }
   bool try_pop(T &value) { return this->try_dequeue(value); }
@@ -92,9 +94,9 @@ template <typename T> struct Moodycamel : moodycamel::ReaderWriterQueue<T> {
 
 #if __has_include(<boost/lockfree/spsc_queue.hpp>)
 #include <boost/lockfree/spsc_queue.hpp>
-template <typename T> struct Boost {
+template <typename T> struct BoostQueue {
   boost::lockfree::spsc_queue<T> queue; // its own push and pop do not block
-  explicit Boost(std::size_t capacity) : queue(capacity) {}
+  explicit BoostQueue(std::size_t capacity) : queue(capacity) {}
   bool try_push(const T &value) { return queue.push(value); }
   bool try_pop(T &value) { return queue.pop(value); }
   std::size_t capacity() const { return queue.write_available(); }
@@ -103,8 +105,8 @@ template <typename T> struct Boost {
 
 #if __has_include(<folly/ProducerConsumerQueue.h>)
 #include <folly/ProducerConsumerQueue.h>
-template <typename T> struct Folly : folly::ProducerConsumerQueue<T> {
-  explicit Folly(std::size_t capacity) // a queue of size n holds n - 1
+template <typename T> struct FollyQueue : folly::ProducerConsumerQueue<T> {
+  explicit FollyQueue(std::size_t capacity) // a queue of size n holds n - 1
       : folly::ProducerConsumerQueue<T>(
             static_cast<std::uint32_t>(capacity + 1)) {}
   bool try_push(const T &value) { return this->write(value); }
@@ -114,75 +116,82 @@ template <typename T> struct Folly : folly::ProducerConsumerQueue<T> {
 
 namespace {
 
-// ----------------------------------------------------------------- Messages
-// make(i) builds message i, differs(value, i) is nonzero if a popped value is
-// not message i. Both go through every byte.
+// ------------------------------------------------------------ Message types
+// createMessage(index) builds the message with that number. findDifference()
+// returns nonzero if a popped message is not the one with the expected number.
+// Both go through every byte.
 
-template <std::size_t Bytes> struct Number {
-  using Word = std::conditional_t<(Bytes < 8), std::uint32_t, std::uint64_t>;
-  using Type = std::array<Word, Bytes / sizeof(Word)>;
-  static constexpr std::size_t bytes = Bytes;
-  static std::string name() { return std::to_string(Bytes); }
-  static Type make(std::size_t i) {
+template <std::size_t MessageBytes> struct NumberMessage {
+  using Word =
+      std::conditional_t<(MessageBytes < 8), std::uint32_t, std::uint64_t>;
+  using Type = std::array<Word, MessageBytes / sizeof(Word)>;
+  static constexpr std::size_t kBytesPerSlot = MessageBytes;
+  static std::string name() { return std::to_string(MessageBytes); }
+  static Type createMessage(std::size_t messageIndex) {
     Type words;
-    words.fill(static_cast<Word>(i));
+    words.fill(static_cast<Word>(messageIndex));
     return words;
   }
-  static Word differs(const Type &words, std::size_t i) {
-    Word difference{};
+  static Word findDifference(const Type &words, std::size_t expectedIndex) {
+    Word differentBits{};
     for (const Word word : words) {
-      difference |= word ^ static_cast<Word>(i);
+      differentBits |= word ^ static_cast<Word>(expectedIndex);
     }
-    return difference;
+    return differentBits;
   }
 };
 
-struct Text { // 48 characters, so every copy allocates
+struct StringMessage { // 48 characters, so every copy allocates
   using Type = std::string;
-  static constexpr std::size_t bytes = sizeof(Type) + 64;
+  static constexpr std::size_t kBytesPerSlot = sizeof(Type) + 64;
   static std::string name() { return "string"; }
-  static const Type &make(std::size_t i) {
+  static const Type &createMessage(std::size_t messageIndex) {
     thread_local Type text(48, ' ');
-    const auto words = Number<48>::make(i);
+    const auto words = NumberMessage<48>::createMessage(messageIndex);
     std::memcpy(text.data(), words.data(), text.size());
     return text;
   }
-  static bool differs(const Type &text, std::size_t i) {
-    return text != make(i);
+  static bool findDifference(const Type &text, std::size_t expectedIndex) {
+    return text != createMessage(expectedIndex);
   }
 };
 
-// ------------------------------------------------------------------ Harness
+// -------------------------------------------------------------- Measurement
 
 using Clock = std::chrono::steady_clock;
-constexpr double kTargetNs = 40e6; // length of one measurement
-std::vector<int> cores;            // of the consumer and the producer
+constexpr double kTargetMeasurementNanoseconds = 40e6;
+int consumerCore{-1};
+int producerCore{-1};
 
-[[noreturn]] void fail(const std::string &message) {
+[[noreturn]] void exitWithError(const std::string &message) {
   std::fflush(stdout);
   std::fputs((message + '\n').c_str(), stderr);
   std::_Exit(1);
 }
 
-void pin(int core) {
-  cpu_set_t wanted, actual;
-  CPU_ZERO(&wanted);
-  CPU_SET(static_cast<std::size_t>(core), &wanted);
+void pinCurrentThreadToCore(int core) {
+  cpu_set_t wantedCores, actualCores;
+  CPU_ZERO(&wantedCores);
+  CPU_SET(static_cast<std::size_t>(core), &wantedCores);
   // These functions return the error number, they do not set errno
-  int error = pthread_setaffinity_np(pthread_self(), sizeof wanted, &wanted);
+  int error =
+      pthread_setaffinity_np(pthread_self(), sizeof wantedCores, &wantedCores);
   if (!error) {
-    error = pthread_getaffinity_np(pthread_self(), sizeof actual, &actual);
+    error = pthread_getaffinity_np(pthread_self(), sizeof actualCores,
+                                   &actualCores);
   }
-  if (error || !CPU_EQUAL(&wanted, &actual) || sched_getcpu() != core) {
-    fail("error: cannot pin a thread to core " + std::to_string(core) + ": " +
-         (error ? std::strerror(error) : "it runs somewhere else"));
+  if (error || !CPU_EQUAL(&wantedCores, &actualCores) ||
+      sched_getcpu() != core) {
+    exitWithError("error: cannot pin a thread to core " + std::to_string(core) +
+                  ": " +
+                  (error ? std::strerror(error) : "it runs somewhere else"));
   }
 }
 
-enum class Test { Blocking, Try, RoundTrip };
+enum class TestType { Blocking, Try, RoundTrip };
 
-template <Test test> void push(auto &queue, auto &&value) {
-  if constexpr (test != Test::Try && requires { queue.push(value); }) {
+template <TestType testType> void pushUntilAccepted(auto &queue, auto &&value) {
+  if constexpr (testType != TestType::Try && requires { queue.push(value); }) {
     queue.push(std::forward<decltype(value)>(value));
   } else {
     while (!queue.try_push(std::forward<decltype(value)>(value))) {
@@ -190,8 +199,8 @@ template <Test test> void push(auto &queue, auto &&value) {
   }
 }
 
-template <Test test> void pop(auto &queue, auto &value) {
-  if constexpr (test != Test::Try && requires { queue.pop(value); }) {
+template <TestType testType> void popUntilReceived(auto &queue, auto &value) {
+  if constexpr (testType != TestType::Try && requires { queue.pop(value); }) {
     queue.pop(value);
   } else {
     while (!queue.try_pop(value)) {
@@ -199,129 +208,157 @@ template <Test test> void pop(auto &queue, auto &value) {
   }
 }
 
-// Consumes the messages [first, last) and checks them. In the round trip it
-// first asks for each of them. Not inlined, so that the warm-up runs the same
-// machine code as the measurement.
-template <typename Message, Test test, typename Queue>
-[[gnu::noinline]] void consume(Queue &queue, std::optional<Queue> &requests,
-                               std::size_t first, std::size_t last) {
-  typename Message::Type value{};
+// Pops the messages [firstIndex, endIndex) and checks them. In the round trip
+// it first asks for each of them. Not inlined, so that the warm-up runs the
+// same machine code as the measurement.
+template <typename Message, TestType testType, typename Queue>
+[[gnu::noinline]] void
+consumeMessages(Queue &messageQueue, std::optional<Queue> &requestQueue,
+                std::size_t firstIndex, std::size_t endIndex) {
+  typename Message::Type message{};
   std::uint64_t difference{};
-  for (std::size_t i = first; i != last; ++i) {
-    if constexpr (test == Test::RoundTrip) {
-      push<test>(*requests, Message::make(i));
+  for (std::size_t index = firstIndex; index != endIndex; ++index) {
+    if constexpr (testType == TestType::RoundTrip) {
+      pushUntilAccepted<testType>(*requestQueue, Message::createMessage(index));
     }
-    pop<test>(queue, value);
-    difference |= Message::differs(value, i);
+    popUntilReceived<testType>(messageQueue, message);
+    difference |= Message::findDifference(message, index);
   }
   if (difference) {
-    fail("error: messages were lost, damaged or out of order");
+    exitWithError("error: messages were lost, damaged or out of order");
   }
 }
 
-// Produces the messages [first, last), or in the round trip sends back what it
-// was sent.
-template <typename Message, Test test, typename Queue>
-[[gnu::noinline]] void produce(Queue &queue, std::optional<Queue> &requests,
-                               std::size_t first, std::size_t last) {
-  [[maybe_unused]] typename Message::Type value{};
-  for (std::size_t i = first; i != last; ++i) {
-    if constexpr (test == Test::RoundTrip) {
-      pop<test>(*requests, value);
-      push<test>(queue, std::as_const(value));
+// Pushes the messages [firstIndex, endIndex). In the round trip it sends back
+// each request instead.
+template <typename Message, TestType testType, typename Queue>
+[[gnu::noinline]] void
+produceMessages(Queue &messageQueue, std::optional<Queue> &requestQueue,
+                std::size_t firstIndex, std::size_t endIndex) {
+  [[maybe_unused]] typename Message::Type request{};
+  for (std::size_t index = firstIndex; index != endIndex; ++index) {
+    if constexpr (testType == TestType::RoundTrip) {
+      popUntilReceived<testType>(*requestQueue, request);
+      pushUntilAccepted<testType>(messageQueue, std::as_const(request));
     } else {
-      push<test>(queue, Message::make(i));
+      pushUntilAccepted<testType>(messageQueue, Message::createMessage(index));
     }
   }
 }
 
-// Returns the nanoseconds that the consumer needs for `count` messages, after a
-// warm-up. The queue starts half full: in huge queues the speed depends on how
-// far the consumer is behind the producer, and that would otherwise be chance.
-template <typename Message, Test test, typename Queue>
-double measure(Queue &queue, std::optional<Queue> &requests,
-               std::size_t count) {
-  const std::size_t lap = queue.capacity() + 1;
-  const std::size_t half = test == Test::RoundTrip ? 0 : queue.capacity() / 2;
-  const std::size_t begin = std::clamp<std::size_t>(2 * lap, 10'000, 100'000);
-  const std::size_t end = begin + count;
+// Returns the nanoseconds that the consumer needs for `timedMessages` messages,
+// after a warm-up. The queue starts half full: in huge queues the speed depends
+// on how far the consumer is behind the producer, and that would otherwise be
+// chance.
+template <typename Message, TestType testType, typename Queue>
+double measureNanoseconds(Queue &messageQueue,
+                          std::optional<Queue> &requestQueue,
+                          std::size_t timedMessages) {
+  constexpr bool isRoundTrip = testType == TestType::RoundTrip;
+  const std::size_t messagesPerLap = messageQueue.capacity() + 1;
+  const std::size_t messagesBeforeStart =
+      isRoundTrip ? 0 : messageQueue.capacity() / 2;
+  const std::size_t warmUpEnd =
+      std::clamp<std::size_t>(2 * messagesPerLap, 10'000, 100'000);
+  const std::size_t timedEnd = warmUpEnd + timedMessages;
   // One more lap keeps the producer busy until the clock has stopped
-  const std::size_t total = test == Test::RoundTrip ? end : end + lap;
+  const std::size_t lastEnd =
+      isRoundTrip ? timedEnd : timedEnd + messagesPerLap;
   std::chrono::duration<double, std::nano> elapsed{};
-  std::latch start{2};
+  std::latch bothThreadsReady{2};
 
-  produce<Message, test>(queue, requests, 0, half);
+  produceMessages<Message, testType>(messageQueue, requestQueue, 0,
+                                     messagesBeforeStart);
   std::thread consumer([&] {
-    pin(cores[0]);
-    start.arrive_and_wait();
-    consume<Message, test>(queue, requests, 0, begin);
+    pinCurrentThreadToCore(consumerCore);
+    bothThreadsReady.arrive_and_wait();
+    consumeMessages<Message, testType>(messageQueue, requestQueue, 0,
+                                       warmUpEnd);
     const auto startTime = Clock::now();
-    consume<Message, test>(queue, requests, begin, end);
+    consumeMessages<Message, testType>(messageQueue, requestQueue, warmUpEnd,
+                                       timedEnd);
     elapsed = Clock::now() - startTime;
-    consume<Message, test>(queue, requests, end, total);
+    consumeMessages<Message, testType>(messageQueue, requestQueue, timedEnd,
+                                       lastEnd);
   });
-  start.arrive_and_wait();
-  produce<Message, test>(queue, requests, half, total);
+  bothThreadsReady.arrive_and_wait();
+  produceMessages<Message, testType>(messageQueue, requestQueue,
+                                     messagesBeforeStart, lastEnd);
   consumer.join();
   return elapsed.count();
 }
 
-// Fills the queue and empties it, so that no page fault is timed.
-template <typename Message, typename Queue> void touch(Queue &queue) {
+// Uses every slot once, so that no page fault is timed.
+template <typename Message, typename Queue>
+void fillAndEmptyQueue(Queue &queue) {
   const std::size_t capacity = queue.capacity();
-  for (std::size_t i{}; i != capacity; ++i) {
-    if (!queue.try_push(Message::make(i))) {
-      fail("error: a queue holds less than its capacity");
+  for (std::size_t index{}; index != capacity; ++index) {
+    if (!queue.try_push(Message::createMessage(index))) {
+      exitWithError("error: a queue holds less than its capacity");
     }
   }
-  std::optional<Queue> none;
-  consume<Message, Test::Try>(queue, none, 0, capacity);
+  std::optional<Queue> noRequestQueue;
+  consumeMessages<Message, TestType::Try>(queue, noRequestQueue, 0, capacity);
 }
 
-struct Case {
-  std::size_t capacity;
-  std::size_t holds{}; // the real capacity
-  std::size_t count{}; // messages to time, chosen by the first measurement
+struct BenchmarkCase {
+  std::size_t requestedCapacity;
+  std::size_t actualCapacity{};
+  std::size_t timedMessages{}; // chosen by the first repetition
 };
 
-// Returns nanoseconds per message or per round trip.
-template <typename Queue, typename Message, Test test> double run(Case &c) {
-  Queue queue(c.capacity);
-  std::optional<Queue> requests;
-  touch<Message>(queue);
-  if constexpr (test == Test::RoundTrip) {
-    touch<Message>(requests.emplace(c.capacity));
+// Creates new queues and returns nanoseconds per message or per round trip.
+template <typename Queue, typename Message, TestType testType>
+double runRepetition(BenchmarkCase &benchmarkCase) {
+  Queue messageQueue(benchmarkCase.requestedCapacity);
+  std::optional<Queue> requestQueue;
+  fillAndEmptyQueue<Message>(messageQueue);
+  if constexpr (testType == TestType::RoundTrip) {
+    fillAndEmptyQueue<Message>(
+        requestQueue.emplace(benchmarkCase.requestedCapacity));
   }
-  c.holds = queue.capacity();
-  if (!c.count) {
-    double ns{};
-    for (c.count = 5'000; ns < kTargetNs / 8;) {
-      ns = measure<Message, test>(queue, requests, c.count);
-      c.count = static_cast<std::size_t>(static_cast<double>(c.count) *
-                                         std::min(kTargetNs / ns, 20.));
+  benchmarkCase.actualCapacity = messageQueue.capacity();
+
+  std::size_t &timedMessages = benchmarkCase.timedMessages;
+  if (timedMessages == 0) {
+    timedMessages = 5'000;
+    double nanoseconds{};
+    while (nanoseconds < kTargetMeasurementNanoseconds / 8) {
+      nanoseconds = measureNanoseconds<Message, testType>(
+          messageQueue, requestQueue, timedMessages);
+      const double growth =
+          std::min(kTargetMeasurementNanoseconds / nanoseconds, 20.);
+      timedMessages =
+          static_cast<std::size_t>(static_cast<double>(timedMessages) * growth);
     }
   }
-  return measure<Message, test>(queue, requests, c.count) /
-         static_cast<double>(c.count);
+  return measureNanoseconds<Message, testType>(messageQueue, requestQueue,
+                                               timedMessages) /
+         static_cast<double>(timedMessages);
 }
+using RepetitionFunction = double (*)(BenchmarkCase &);
 
 // The position of a queue within a page can change its speed by 20 % and more,
 // and address randomisation picks another one in each process. So every
-// measurement moves the stack and the heap, in the steps that alignas(64) and
+// repetition moves the stack and the heap, in the steps that alignas(64) and
 // malloc allow. The seed alone decides how far, so two programs with the same
 // seed get the same positions.
-double runPlaced(double (*run)(Case &), Case &c, std::mt19937 &random) {
+double runRepetitionAtRandomPosition(RepetitionFunction runRepetition,
+                                     BenchmarkCase &benchmarkCase,
+                                     std::mt19937 &randomNumbers) {
   // The small gap moves small queues. The other one is too large for the holes
   // in the heap and moves large queues. Freed late, or malloc would reuse them.
-  static std::array<std::unique_ptr<char[]>, 16> gaps;
-  static std::size_t next{};
-  for (const std::size_t size : {0ul, 100'000ul}) {
-    gaps[next++ % gaps.size()].reset(new char[size + 16 * (random() % 256)]);
+  static std::array<std::unique_ptr<char[]>, 16> heapGaps;
+  static std::size_t nextHeapGap{};
+  for (const std::size_t minimumGapBytes : {0ul, 100'000ul}) {
+    heapGaps[nextHeapGap++ % heapGaps.size()].reset(
+        new char[minimumGapBytes + 16 * (randomNumbers() % 256)]);
   }
-  alignas(4096) std::array<char, 4096> page;
-  auto *shift = static_cast<char *>(alloca(64 * (random() % 64) + 1));
-  asm volatile("" : : "r"(page.data()), "r"(shift) : "memory"); // keep both
-  return run(c);
+  alignas(4096) std::array<char, 4096> stackPage;
+  auto *stackGap = static_cast<char *>(alloca(64 * (randomNumbers() % 64) + 1));
+  // Keeps the compiler from removing them
+  asm volatile("" : : "r"(stackPage.data()), "r"(stackGap) : "memory");
+  return runRepetition(benchmarkCase);
 }
 
 // ------------------------------------------------------------- Command line
@@ -333,123 +370,159 @@ const char *const kUsage =
     "  --queue=  --storage=  --test=  --capacity=  --message=   as in 8,64\n"
     "  --reps=3  --seed=1  --timeout=30 (seconds)  --csv  --list";
 
-using Parts = std::array<std::string, 5>; // of the name of a case
-const Parts kFilters{"--queue", "--storage", "--test", "--capacity",
-                     "--message"};
-std::map<std::string, std::string> options{
+std::map<std::string, std::string> optionValues{
     {"--set", "default"}, {"--queue", "*"},    {"--storage", "*"},
     {"--test", "*"},      {"--capacity", "*"}, {"--message", "*"},
     {"--reps", "3"},      {"--seed", "1"},     {"--timeout", "30"},
     {"--csv", ""},        {"--list", ""},      {"--roundtrip", ""}};
 
-int number(const std::string &text, int least) {
+bool isOptionGiven(const std::string &option) { // --csv, --list, --roundtrip
+  return !optionValues[option].empty();
+}
+
+int parseInteger(const std::string &text, int minimum) {
   int value{-1};
-  const char *const end = text.data() + text.size();
-  if (std::from_chars(text.data(), end, value).ptr != end || value < least) {
-    fail(kUsage);
+  const char *const textEnd = text.data() + text.size();
+  if (std::from_chars(text.data(), textEnd, value).ptr != textEnd ||
+      value < minimum) {
+    exitWithError(kUsage);
   }
   return value;
 }
 
-void parse(int argc, char *argv[]) {
+void parseArguments(int argc, char *argv[]) {
+  std::vector<int> cores;
   for (int i = 1; i < argc; ++i) {
     const std::string argument = argv[i];
-    const std::string key = argument.substr(0, argument.find('='));
-    if (options.contains(key)) {
-      options[key] = key == argument ? "yes" : argument.substr(key.size() + 1);
+    const std::string option = argument.substr(0, argument.find('='));
+    if (optionValues.contains(option)) {
+      optionValues[option] =
+          option == argument ? "yes" : argument.substr(option.size() + 1);
     } else {
-      cores.push_back(number(argument, 0));
+      cores.push_back(parseInteger(argument, 0));
     }
   }
-  const std::string &set = options["--set"];
-  if ((set != "default" && set != "decision" && set != "full") ||
-      (options["--list"].empty() &&
-       (cores.size() != 2 || cores[0] == cores[1]))) {
-    fail(kUsage);
+  const std::string &set = optionValues["--set"];
+  if (set != "default" && set != "decision" && set != "full") {
+    exitWithError(kUsage);
   }
+  if (isOptionGiven("--list")) {
+    return; // measures nothing, so it needs no cores
+  }
+  if (cores.size() != 2 || cores[0] == cores[1]) {
+    exitWithError(kUsage);
+  }
+  consumerCore = cores[0];
+  producerCore = cores[1];
 }
 
-bool contains(const std::string &list, const std::string &value) {
+// ------------------------------------------------------- Selection of cases
+
+struct CaseName {
+  std::string queue, storage, test, capacity, message;
+  std::string withoutMessage() const {
+    return queue + '/' + storage + '/' + test + '/' + capacity;
+  }
+  std::string full() const { return withoutMessage() + '/' + message; }
+};
+
+// `list` is separated by commas, "*" contains everything.
+bool listContains(const std::string &list, const std::string &value) {
   return list == "*" ||
          (',' + list + ',').find(',' + value + ',') != std::string::npos;
 }
 
 // The default set leaves the round trips out, unless they are asked for.
-bool withRoundTrips() {
-  const std::string &test = options["--test"];
-  return test == "*"
-             ? options["--set"] != "default" || !options["--roundtrip"].empty()
-             : contains(test, "roundtrip");
+bool areRoundTripsSelected() {
+  const std::string &tests = optionValues["--test"];
+  if (tests == "*") {
+    return optionValues["--set"] != "default" || isOptionGiven("--roundtrip");
+  }
+  return listContains(tests, "roundtrip");
 }
 
-bool selected(const Parts &p) {
-  for (std::size_t i{}; i != p.size(); ++i) {
-    if (!contains(options[kFilters[i]], p[i])) {
-      return false;
-    }
+bool isInDecisionSet(const CaseName &name) {
+  const bool isBlocking = name.test == "blocking";
+  return name.queue == "dro" &&
+         listContains(isBlocking ? "8,64,1024,65536" : "1024", name.capacity) &&
+         listContains(isBlocking ? "8,64" : "8", name.message);
+}
+
+bool isInDefaultSet(const CaseName &name) {
+  return name.message != "string" &&
+         listContains(name.test == "blocking"
+                          ? "8,64,1024,65536,1048576,10000000"
+                          : "1024,1048576,10000000",
+                      name.capacity);
+}
+
+bool isCaseSelected(const CaseName &name) {
+  if (!listContains(optionValues["--queue"], name.queue) ||
+      !listContains(optionValues["--storage"], name.storage) ||
+      !listContains(optionValues["--test"], name.test) ||
+      !listContains(optionValues["--capacity"], name.capacity) ||
+      !listContains(optionValues["--message"], name.message)) {
+    return false;
   }
-  const std::string &set = options["--set"];
+  const std::string &set = optionValues["--set"];
   if (set == "full") {
     return true;
   }
-  const bool blocking = p[2] == "blocking";
-  if (p[1] != "heap" ||
-      !(blocking || (p[2] == "roundtrip" && withRoundTrips()))) {
+  if (name.storage != "heap" || name.test == "try" ||
+      (name.test == "roundtrip" && !areRoundTripsSelected())) {
     return false;
   }
-  if (set == "decision") {
-    return p[0] == "dro" &&
-           contains(blocking ? "8,64,1024,65536" : "1024", p[3]) &&
-           contains(blocking ? "8,64" : "8", p[4]);
-  }
-  return p[4] != "string" &&
-         contains(blocking ? "8,64,1024,65536,1048576,10000000"
-                           : "1024,1048576,10000000",
-                  p[3]);
+  return set == "decision" ? isInDecisionSet(name) : isInDefaultSet(name);
 }
 
 // ------------------------------------------------------------------- Output
 
-// Returns the first line that starts with `prefix`, without it.
-std::string readLine(const std::string &path, const std::string &prefix = "") {
+// Returns the rest of the first line that starts with `linePrefix`.
+std::string readLineFromFile(const std::string &path,
+                             const std::string &linePrefix = "") {
   std::ifstream file(path);
   std::string line;
-  while (std::getline(file, line) && !line.starts_with(prefix)) {
+  while (std::getline(file, line) && !line.starts_with(linePrefix)) {
   }
-  return line.empty() ? "unknown" : line.substr(prefix.size());
+  return line.empty() ? "unknown" : line.substr(linePrefix.size());
 }
 
 void printEnvironment() {
-  const std::string compiler = __VERSION__; // GCC only gives the number
-  const std::string cpus = "/sys/devices/system/cpu/";
-  const auto print = [](const std::string &name, const std::string &value) {
+  const std::string compilerVersion = __VERSION__; // GCC only gives the number
+  const bool isGcc = compilerVersion[0] <= '9';
+  const std::string cpuFolder = "/sys/devices/system/cpu/";
+  const auto printSetting = [](const std::string &name,
+                               const std::string &value) {
     std::printf("# %s: %s\n", name.c_str(), value.c_str());
   };
-  print("compiler", (compiler[0] <= '9' ? "GCC " : "") + compiler);
+  const auto printCore = [&](const std::string &threadName, int core) {
+    const std::string coreName = "cpu" + std::to_string(core);
+    printSetting(
+        threadName + ": " + coreName + ", governor",
+        readLineFromFile(cpuFolder + coreName + "/cpufreq/scaling_governor"));
+  };
+  printSetting("compiler", (isGcc ? "GCC " : "") + compilerVersion);
 #ifndef __OPTIMIZE__
-  print("WARNING", "built without optimisation, the results mean nothing");
+  printSetting("WARNING",
+               "built without optimisation, the results mean nothing");
 #endif
-  print("cpu", readLine("/proc/cpuinfo", "model name\t: "));
-  print("isolated cores", readLine(cpus + "isolated"));
-  for (const int core : cores) {
-    const std::string name = "cpu" + std::to_string(core);
-    print((core == cores[0] ? "consumer: " : "producer: ") + name +
-              ", governor",
-          readLine(cpus + name + "/cpufreq/scaling_governor"));
-  }
-  print("load average", readLine("/proc/loadavg"));
+  printSetting("cpu", readLineFromFile("/proc/cpuinfo", "model name\t: "));
+  printSetting("isolated cores", readLineFromFile(cpuFolder + "isolated"));
+  printCore("consumer", consumerCore);
+  printCore("producer", producerCore);
+  printSetting("load average", readLineFromFile("/proc/loadavg"));
 }
 
-std::string stuckMessage; // also shows that at least one case was selected
+std::string timeoutMessage; // built in advance for the signal handler
 
-void onTimeout(int) { // only async-signal-safe calls are allowed here
-  if (write(STDERR_FILENO, stuckMessage.data(), stuckMessage.size())) {
+void exitOnTimeout(int) { // only async-signal-safe calls are allowed here
+  if (write(STDERR_FILENO, timeoutMessage.data(), timeoutMessage.size())) {
   }
   _exit(1);
 }
 
-void printHeader() {
-  if (!options["--csv"].empty()) {
+void printTableHeader() {
+  if (isOptionGiven("--csv")) {
     std::puts("case,rep,holds,messages,ns");
     return;
   }
@@ -457,125 +530,147 @@ void printHeader() {
       "# ns/message and million/s: median of %s runs%s\n"
       "# spread: how much slower the slowest run was than the fastest\n\n"
       "%-10s  %-7s  %-9s  %9s  %6s  %10s  %9s  %7s\n",
-      options["--reps"].c_str(),
-      withRoundTrips() ? ", per round trip in the roundtrip test" : "", "queue",
-      "storage", "test", "slots", "bytes", "ns/message", "million/s", "spread");
+      optionValues["--reps"].c_str(),
+      areRoundTripsSelected() ? ", per round trip in the roundtrip test" : "",
+      "queue", "storage", "test", "slots", "bytes", "ns/message", "million/s",
+      "spread");
 }
 
-void printRow(const Parts &p, const Case &c, std::vector<double> ns) {
-  static Parts last;
-  if (!std::equal(p.begin(), p.end() - 1, last.begin())) {
+void printTableRow(const CaseName &name, const BenchmarkCase &benchmarkCase,
+                   std::vector<double> nanoseconds) {
+  static std::string previousGroup;
+  if (name.withoutMessage() != previousGroup) {
     std::puts(""); // between groups that only differ in the message size
   }
-  last = p;
-  std::sort(ns.begin(), ns.end());
-  const double median = (ns[(ns.size() - 1) / 2] + ns[ns.size() / 2]) / 2;
+  previousGroup = name.withoutMessage();
+  std::sort(nanoseconds.begin(), nanoseconds.end());
+  const std::size_t count = nanoseconds.size();
+  const double median =
+      (nanoseconds[(count - 1) / 2] + nanoseconds[count / 2]) / 2;
+  const double spread = nanoseconds.back() / nanoseconds.front() - 1;
   std::printf("%-10s  %-7s  %-9s  %9s  %6s  %10.2f  %9.2f  %6.1f%%",
-              p[0].c_str(), p[1].c_str(), p[2].c_str(), p[3].c_str(),
-              p[4].c_str(), median, 1'000 / median,
-              100 * (ns.back() / ns.front() - 1));
-  if (c.holds != c.capacity) {
-    std::printf("  has %zu slots", c.holds);
+              name.queue.c_str(), name.storage.c_str(), name.test.c_str(),
+              name.capacity.c_str(), name.message.c_str(), median,
+              1'000 / median, 100 * spread);
+  if (benchmarkCase.actualCapacity != benchmarkCase.requestedCapacity) {
+    std::printf("  has %zu slots", benchmarkCase.actualCapacity);
   }
   std::puts("");
 }
 
+// ------------------------------------------------------------ List of cases
+
+bool wasAnyCaseSelected{false};
+
 // Lists or measures one case, if it is selected and its queues fit into memory.
-void runCase(const Parts &p, std::size_t bytes, double (*run)(Case &)) {
-  if (!selected(p)) {
+void runCaseIfSelected(const CaseName &name, std::size_t queueBytes,
+                       RepetitionFunction runRepetition) {
+  if (!isCaseSelected(name)) {
     return;
   }
-  const std::string name =
-      p[0] + '/' + p[1] + '/' + p[2] + '/' + p[3] + '/' + p[4];
-  stuckMessage = "error: " + name + " is stuck\n";
-  if (!options["--list"].empty()) {
-    std::puts(name.c_str());
+  wasAnyCaseSelected = true;
+  const std::string fullName = name.full();
+  if (isOptionGiven("--list")) {
+    std::puts(fullName.c_str());
     return;
   }
-  static const std::size_t memory =
-      1024 * std::stoul(readLine("/proc/meminfo", "MemTotal:"));
-  if (bytes > memory / 2) {
-    std::printf("# skipped %s, it needs %zu MB\n", name.c_str(),
-                bytes / 1'000'000);
+  static const std::size_t memoryBytes =
+      1024 * std::stoul(readLineFromFile("/proc/meminfo", "MemTotal:"));
+  if (queueBytes > memoryBytes / 2) {
+    std::printf("# skipped %s, it needs %zu MB\n", fullName.c_str(),
+                queueBytes / 1'000'000);
     return;
   }
-  Case c{std::stoul(p[3])};
-  std::mt19937 random(static_cast<unsigned>(number(options["--seed"], 0)));
-  std::vector<double> ns;
-  for (int rep = 0; rep != number(options["--reps"], 1); ++rep) {
-    alarm(static_cast<unsigned>(number(options["--timeout"], 1)));
-    ns.push_back(runPlaced(run, c, random));
+
+  timeoutMessage = "error: " + fullName + " is stuck\n";
+  const int repetitions = parseInteger(optionValues["--reps"], 1);
+  const int timeoutSeconds = parseInteger(optionValues["--timeout"], 1);
+  const int seed = parseInteger(optionValues["--seed"], 0);
+  std::mt19937 randomNumbers(static_cast<unsigned>(seed));
+  BenchmarkCase benchmarkCase{std::stoul(name.capacity)};
+  std::vector<double> nanoseconds; // per message, of each repetition
+  for (int repetition = 0; repetition != repetitions; ++repetition) {
+    alarm(static_cast<unsigned>(timeoutSeconds));
+    nanoseconds.push_back(runRepetitionAtRandomPosition(
+        runRepetition, benchmarkCase, randomNumbers));
     alarm(0);
-    if (!options["--csv"].empty()) {
-      std::printf("%s,%d,%zu,%zu,%.4f\n", name.c_str(), rep, c.holds, c.count,
-                  ns.back());
+    if (isOptionGiven("--csv")) {
+      std::printf("%s,%d,%zu,%zu,%.4f\n", fullName.c_str(), repetition,
+                  benchmarkCase.actualCapacity, benchmarkCase.timedMessages,
+                  nanoseconds.back());
     }
   }
-  if (options["--csv"].empty()) {
-    printRow(p, c, ns);
+  if (!isOptionGiven("--csv")) {
+    printTableRow(name, benchmarkCase, nanoseconds);
   }
   std::fflush(stdout);
 }
 
-// ------------------------------------------------------------ List of cases
+template <typename... Message> struct MessageTypes {};
+constexpr MessageTypes<NumberMessage<4>, NumberMessage<8>, NumberMessage<16>,
+                       NumberMessage<32>, NumberMessage<64>, NumberMessage<128>,
+                       NumberMessage<256>, StringMessage>
+    kAllMessageTypes;
 
-template <typename... Message> struct Messages {};
-constexpr Messages<Number<4>, Number<8>, Number<16>, Number<32>, Number<64>,
-                   Number<128>, Number<256>, Text>
-    kMessages;
-
-template <template <typename> class Queue, Test test, typename... Message>
-void runTest(Messages<Message...>, const Parts &names,
-             const std::vector<std::size_t> &capacities) {
+template <template <typename> class Queue, TestType testType,
+          typename... Message>
+void runTestWithEachMessageType(MessageTypes<Message...>,
+                                const std::string &queueName,
+                                const std::string &storageName,
+                                const std::string &testName,
+                                const std::vector<std::size_t> &capacities) {
+  constexpr std::size_t numberOfQueues =
+      testType == TestType::RoundTrip ? 2 : 1;
   for (const std::size_t capacity : capacities) {
-    const std::size_t slots = capacity * (test == Test::RoundTrip ? 2 : 1);
-    (runCase({names[0], names[1], names[2], std::to_string(capacity),
-              Message::name()},
-             slots * Message::bytes,
-             run<Queue<typename Message::Type>, Message, test>),
+    (runCaseIfSelected(
+         {queueName, storageName, testName, std::to_string(capacity),
+          Message::name()},
+         numberOfQueues * capacity * Message::kBytesPerSlot,
+         runRepetition<Queue<typename Message::Type>, Message, testType>),
      ...);
   }
 }
 
 template <template <typename> class Queue>
-void runQueue(const char *queue, const char *storage,
-              const std::vector<std::size_t> &capacities) {
-  runTest<Queue, Test::Blocking>(kMessages, {queue, storage, "blocking"},
-                                 capacities);
-  runTest<Queue, Test::Try>(kMessages, {queue, storage, "try"}, capacities);
-  runTest<Queue, Test::RoundTrip>(kMessages, {queue, storage, "roundtrip"},
-                                  capacities);
+void runAllTests(const std::string &queueName, const std::string &storageName,
+                 const std::vector<std::size_t> &capacities) {
+  runTestWithEachMessageType<Queue, TestType::Blocking>(
+      kAllMessageTypes, queueName, storageName, "blocking", capacities);
+  runTestWithEachMessageType<Queue, TestType::Try>(
+      kAllMessageTypes, queueName, storageName, "try", capacities);
+  runTestWithEachMessageType<Queue, TestType::RoundTrip>(
+      kAllMessageTypes, queueName, storageName, "roundtrip", capacities);
 }
 
 } // namespace
 
 int main(int argc, char *argv[]) {
-  parse(argc, argv);
-  if (options["--list"].empty()) {
-    signal(SIGALRM, onTimeout);
-    pin(cores[1]);
+  parseArguments(argc, argv);
+  if (!isOptionGiven("--list")) {
+    signal(SIGALRM, exitOnTimeout);
+    pinCurrentThreadToCore(producerCore);
     printEnvironment();
-    printHeader();
+    printTableHeader();
   }
-  const std::vector<std::size_t> heap{2,     4,      8,         16,        64,
-                                      1'024, 65'536, 1'048'576, 10'000'000};
-  runQueue<DroHeap>("dro", "heap", heap);
-  runQueue<DroStack8>("dro", "stack", {8});
-  runQueue<DroStack64>("dro", "stack", {64});
-  runQueue<DroStack1024>("dro", "stack", {1'024});
+  const std::vector<std::size_t> heapCapacities{
+      2, 4, 8, 16, 64, 1'024, 65'536, 1'048'576, 10'000'000};
+  runAllTests<DroHeapQueue>("dro", "heap", heapCapacities);
+  runAllTests<DroStackQueue8>("dro", "stack", {8});
+  runAllTests<DroStackQueue64>("dro", "stack", {64});
+  runAllTests<DroStackQueue1024>("dro", "stack", {1'024});
 #if __has_include(<rigtorp/SPSCQueue.h>)
-  runQueue<Rigtorp>("rigtorp", "heap", heap);
+  runAllTests<RigtorpQueue>("rigtorp", "heap", heapCapacities);
 #endif
 #if __has_include(<readerwriterqueue/readerwriterqueue.h>)
-  runQueue<Moodycamel>("moodycamel", "heap", heap);
+  runAllTests<MoodycamelQueue>("moodycamel", "heap", heapCapacities);
 #endif
 #if __has_include(<boost/lockfree/spsc_queue.hpp>)
-  runQueue<Boost>("boost", "heap", heap);
+  runAllTests<BoostQueue>("boost", "heap", heapCapacities);
 #endif
 #if __has_include(<folly/ProducerConsumerQueue.h>)
-  runQueue<Folly>("folly", "heap", heap);
+  runAllTests<FollyQueue>("folly", "heap", heapCapacities);
 #endif
-  if (stuckMessage.empty()) {
-    fail("error: no such case, try --list --set=full");
+  if (!wasAnyCaseSelected) {
+    exitWithError("error: no such case, try --list --set=full");
   }
 }
