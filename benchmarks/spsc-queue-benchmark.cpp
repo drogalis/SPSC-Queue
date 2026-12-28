@@ -17,6 +17,9 @@
 //   ./SPSC-Queue-Benchmark 2 3 --queue=dro --capacity=1024
 //   ./SPSC-Queue-Benchmark 2 3 --set=decision  the main cases of dro only
 //   ./SPSC-Queue-Benchmark 2 3 --set=full --queue=dro --test=try --message=8,64
+//
+// utilities/horse_race_queue_improvements.py uses this program to compare two
+// versions of the header. See utilities/README.md.
 
 #include <algorithm>   // for equal, max, min, sort
 #include <array>       // for array
