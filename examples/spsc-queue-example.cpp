@@ -10,12 +10,13 @@
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
 
+#include <cstddef>            // for std::size_t
 #include <dro/spsc-queue.hpp> // for dro::SPSCQueue
 #include <thread>             // for std::thread
 
-int main(int argc, char *argv[]) {
+int main() {
   int const iter{10};
-  int const size{10};
+  std::size_t const size{10};
   dro::SPSCQueue<int> queue(size);
   auto thrd = std::thread([&] {
     for (int i{}; i < iter; ++i) {
