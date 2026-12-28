@@ -52,9 +52,7 @@ Only one thread may write and only one thread may read at a time. Every method i
 
 - `void force_emplace(Args&&... args) noexcept(SPSC_NoThrow_Type<T, Args...>);`
 
-  Constructs type in place, and writes over the reader if the queue is full.
-
-  **Note: If writer surpasses reader, the entire queue will be erased. Use with caution.**
+  Constructs type in place without checking for space. See [Force methods](#force-methods).
 
 - `[[nodiscard]] bool try_emplace(Args&&... args) noexcept(SPSC_NoThrow_Type<T, Args...>);`
 
@@ -66,9 +64,7 @@ Only one thread may write and only one thread may read at a time. Every method i
 
 - `void force_push(const T& val) noexcept(SPSC_NoThrow_Type<T, const T&>);`
 
-  Writes over the reader if the queue is full.
-
-  **Note: If writer surpasses reader, the entire queue will be erased. Use with caution.**
+  Writes without checking for space. See [Force methods](#force-methods).
 
 - `[[nodiscard]] bool try_push(const T& val) noexcept(SPSC_NoThrow_Type<T, const T&>);`
 
@@ -93,6 +89,13 @@ Only one thread may write and only one thread may read at a time. Every method i
 - `[[nodiscard]] std::size_t capacity() const noexcept;`
 
   Returns the number of elements that have been allocated.
+
+#### Force methods
+
+`force_emplace` and `force_push` skip the check for a full queue to save time, so correct use is up to the caller:
+
+- Make sure there is space before each call. Writing past the reader races with it and leaves the contents unspecified.
+- Do not mix them with `emplace`, `push`, `try_emplace` or `try_push` on the same queue. Those methods can then miss a full queue and overwrite unread elements, even if every forced write had space.
 
 ## Benchmarks
 
