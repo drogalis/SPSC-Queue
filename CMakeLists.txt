@@ -21,6 +21,23 @@ export(
 )
 
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    option(SPSC_QUEUE_BUILD_TESTS "Build SPSC-Queue tests" OFF)
+    option(SPSC_QUEUE_BUILD_BENCHMARKS "Build SPSC-Queue benchmarks" OFF)
+    option(SPSC_QUEUE_BUILD_EXAMPLES "Build SPSC-Queue examples" OFF)
+
+    if(SPSC_QUEUE_BUILD_TESTS)
+        enable_testing()
+        add_subdirectory(tests)
+    endif()
+
+    if(SPSC_QUEUE_BUILD_BENCHMARKS)
+        add_subdirectory(benchmarks)
+    endif()
+
+    if(SPSC_QUEUE_BUILD_EXAMPLES)
+        add_subdirectory(examples)
+    endif()
+
     install(
         DIRECTORY "include/"
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
