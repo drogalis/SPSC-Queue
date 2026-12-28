@@ -20,7 +20,8 @@ struct size_t;
 
 #include <cassert> // for assert
 #include <cmath>
-#include <iostream>  // for operator<<, basic_ostream, char_traits, cout
+#include <iostream> // for operator<<, basic_ostream, char_traits, cout
+#include <limits>
 #include <memory>    // for std::unique_ptr
 #include <stdexcept> // for std::logic_error
 
@@ -30,6 +31,15 @@ static_assert(dro::details::cacheLineSize == 64);
 #endif
 
 int main() {
+  // The extra slot must not wrap the capacity to zero.
+  {
+    try {
+      dro::SPSCQueue<int> queue(std::numeric_limits<std::size_t>::max());
+      assert(false);
+    } catch (const std::overflow_error &) {
+    }
+  }
+
   // Functional Tests Emplace
   {
     const int size{10};

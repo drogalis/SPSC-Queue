@@ -77,18 +77,21 @@ struct HeapBuffer {
 
   explicit HeapBuffer(const std::size_t capacity,
                       const Allocator &allocator = Allocator())
-      // +1 prevents live lock e.g. reader and writer share 1 slot for size 1
-      : capacity_(capacity + 1), buffer_(allocator) {
+      : capacity_(checked_capacity(capacity)), buffer_(allocator) {
+    buffer_.resize(capacity_ + (2 * padding));
+  }
+
+  static std::size_t checked_capacity(std::size_t capacity) {
     if (capacity < 1) {
       throw std::logic_error("Capacity must be a positive number; Heap "
                              "allocations require capacity argument");
     }
     // (2 * padding) is for preventing cache contention between adjacent memory
-    if (capacity_ > MAX_SIZE_T - (2 * padding)) {
+    if (capacity > MAX_SIZE_T - (2 * padding) - 1) {
       throw std::overflow_error(
           "Capacity with padding exceeds std::size_t. Reduce size of queue.");
     }
-    buffer_.resize(capacity_ + (2 * padding));
+    return capacity + 1; // Leave one slot empty to distinguish full from empty.
   }
 
   ~HeapBuffer() = default;
