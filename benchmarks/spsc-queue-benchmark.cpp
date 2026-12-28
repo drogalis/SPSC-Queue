@@ -49,7 +49,18 @@
 // has push(value) and pop(value), they must block; else try_ is retried.
 
 #include "dro/spsc-queue.hpp"
-template <typename T> using DroHeap = dro::SPSCQueue<T>;
+template <typename T, std::size_t N = 0> struct Dro : dro::SPSCQueue<T, N> {
+  explicit Dro(std::size_t capacity)
+    requires(N == 0)
+      : dro::SPSCQueue<T, N>(capacity) {}
+  explicit Dro(std::size_t /* is N */)
+    requires(N > 0)
+  {}
+};
+template <typename T> using DroHeap = Dro<T>;
+template <typename T> using DroStack8 = Dro<T, 8>;
+template <typename T> using DroStack64 = Dro<T, 64>;
+template <typename T> using DroStack1024 = Dro<T, 1024>;
 
 #if __has_include(<rigtorp/SPSCQueue.h>)
 #include <rigtorp/SPSCQueue.h>
@@ -545,6 +556,9 @@ int main(int argc, char *argv[]) {
   const std::vector<std::size_t> heap{1,  2,     4,      8,         16,
                                       64, 1'024, 65'536, 1'048'576, 10'000'000};
   runQueue<DroHeap>("dro", "heap", heap);
+  runQueue<DroStack8>("dro", "stack", {8});
+  runQueue<DroStack64>("dro", "stack", {64});
+  runQueue<DroStack1024>("dro", "stack", {1'024});
 #if __has_include(<rigtorp/SPSCQueue.h>)
   runQueue<Rigtorp>("rigtorp", "heap", heap);
 #endif
