@@ -21,7 +21,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE SPSC-Queue::SPSC-Queue Threads::Th
 include("${SPSC_QUEUE_ROOT_DIR}/cmake/CompilerWarnings.cmake")
 include("${SPSC_QUEUE_ROOT_DIR}/cmake/Sanitizers.cmake")
 
-myproject_set_project_warnings(${PROJECT_NAME} TRUE "X" "" "" "X")
+spsc_queue_set_warnings(${PROJECT_NAME})
 myproject_enable_sanitizers(${PROJECT_NAME} TRUE TRUE TRUE FALSE FALSE)
 
 # we cannot analyse results without gcov
