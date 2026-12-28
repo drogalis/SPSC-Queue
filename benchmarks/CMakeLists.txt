@@ -19,7 +19,4 @@ add_executable(${PROJECT_NAME} spsc-queue-benchmark.cpp)
 target_link_libraries(${PROJECT_NAME} PRIVATE SPSC-Queue::SPSC-Queue Threads::Threads)
 
 include("${SPSC_QUEUE_ROOT_DIR}/cmake/CompilerWarnings.cmake")
-include("${SPSC_QUEUE_ROOT_DIR}/cmake/Sanitizers.cmake")
-
 spsc_queue_set_warnings(${PROJECT_NAME})
-myproject_enable_sanitizers(${PROJECT_NAME} TRUE TRUE TRUE FALSE FALSE)

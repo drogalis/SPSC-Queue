@@ -22,7 +22,7 @@ include("${SPSC_QUEUE_ROOT_DIR}/cmake/CompilerWarnings.cmake")
 include("${SPSC_QUEUE_ROOT_DIR}/cmake/Sanitizers.cmake")
 
 spsc_queue_set_warnings(${PROJECT_NAME})
-myproject_enable_sanitizers(${PROJECT_NAME} TRUE TRUE TRUE FALSE FALSE)
+spsc_queue_enable_sanitizers(${PROJECT_NAME})
 
 # we cannot analyse results without gcov
 # find_program(GCOV_PATH gcov)
