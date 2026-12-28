@@ -18,6 +18,8 @@
 //   ./SPSC-Queue-Benchmark 2 3 --set=decision  the main cases of dro only
 //   ./SPSC-Queue-Benchmark 2 3 --set=full --queue=dro --test=try --message=8,64
 //
+// The time per message includes writing and checking every byte of it.
+//
 // utilities/horse_race_queue_improvements.py uses this program to compare two
 // versions of the header. See utilities/README.md.
 
@@ -26,9 +28,9 @@
 #include <charconv>    // for from_chars
 #include <chrono>      // for steady_clock, duration
 #include <cstdint>     // for uint32_t, uint64_t
-#include <cstdio>      // for printf, puts, fputs, fflush
+#include <cstdio>      // for printf, snprintf, puts, fputs, fflush
 #include <cstdlib>     // for _Exit
-#include <cstring>     // for memcpy, strerror
+#include <cstring>     // for memcpy, strerror, strlen
 #include <fstream>     // for ifstream
 #include <latch>       // for latch
 #include <map>         // for map
@@ -343,7 +345,8 @@ using RepetitionFunction = double (*)(BenchmarkCase &);
 // and address randomisation picks another one in each process. So every
 // repetition moves the stack and the heap, in the steps that alignas(64) and
 // malloc allow. The seed alone decides how far, so two programs with the same
-// seed get the same positions.
+// seed get the same positions. Queues above 32 MB always start at the same
+// place in a page, because malloc maps them separately.
 double runRepetitionAtRandomPosition(RepetitionFunction runRepetition,
                                      BenchmarkCase &benchmarkCase,
                                      std::mt19937 &randomNumbers) {
@@ -514,10 +517,10 @@ void printEnvironment() {
   printSetting("load average", readLineFromFile("/proc/loadavg"));
 }
 
-std::string timeoutMessage; // built in advance for the signal handler
+char timeoutMessage[128]; // built in advance for the signal handler
 
 void exitOnTimeout(int) { // only async-signal-safe calls are allowed here
-  if (write(STDERR_FILENO, timeoutMessage.data(), timeoutMessage.size())) {
+  if (write(STDERR_FILENO, timeoutMessage, std::strlen(timeoutMessage))) {
   }
   _exit(1);
 }
@@ -583,7 +586,8 @@ void runCaseIfSelected(const CaseName &name, std::size_t queueBytes,
     return;
   }
 
-  timeoutMessage = "error: " + fullName + " is stuck\n";
+  std::snprintf(timeoutMessage, sizeof timeoutMessage, "error: %s is stuck\n",
+                fullName.c_str());
   const int repetitions = parseInteger(optionValues["--reps"], 1);
   const int timeoutSeconds = parseInteger(optionValues["--timeout"], 1);
   const int seed = parseInteger(optionValues["--seed"], 0);
