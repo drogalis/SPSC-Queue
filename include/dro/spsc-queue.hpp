@@ -148,6 +148,19 @@ private:
       std::conditional_t<N == 0, details::HeapBuffer<T, Allocator>,
                          details::StackBuffer<T, N, Allocator>>;
 
+  static constexpr bool is_stack_v = (N > 0);
+  // The ring includes one empty slot, so check N + 1 for a power of two.
+  static constexpr bool is_pow2_stack_v = is_stack_v && (((N + 1) & N) == 0);
+
+  [[nodiscard]] static constexpr std::size_t
+  next_index(std::size_t index, std::size_t capacity) noexcept {
+    if constexpr (is_pow2_stack_v) {
+      return (index + 1) & N;
+    } else {
+      return (index == capacity - 1) ? 0 : index + 1;
+    }
+  }
+
   struct alignas(details::cacheLineSize) WriterCacheLine {
     std::atomic<std::size_t> writeIndex_{0};
     std::size_t readIndexCache_{0};
@@ -181,8 +194,7 @@ public:
   void emplace(Args &&...args) noexcept(
       noexcept(write_value(0, std::forward<Args>(args)...))) {
     const auto writeIndex = writer_.writeIndex_.load(std::memory_order_relaxed);
-    const auto nextWriteIndex =
-        (writeIndex == base_type::capacity_ - 1) ? 0 : writeIndex + 1;
+    const auto nextWriteIndex = next_index(writeIndex, base_type::capacity_);
 
     // Loop while waiting for reader to catch up
     while (nextWriteIndex == writer_.readIndexCache_) {
@@ -198,8 +210,7 @@ public:
   void force_emplace(Args &&...args) noexcept(
       noexcept(write_value(0, std::forward<Args>(args)...))) {
     const auto writeIndex = writer_.writeIndex_.load(std::memory_order_relaxed);
-    const auto nextWriteIndex =
-        (writeIndex == base_type::capacity_ - 1) ? 0 : writeIndex + 1;
+    const auto nextWriteIndex = next_index(writeIndex, base_type::capacity_);
 
     write_value(writeIndex, std::forward<Args>(args)...);
     writer_.writeIndex_.store(nextWriteIndex, std::memory_order_release);
@@ -210,8 +221,7 @@ public:
   [[nodiscard]] bool try_emplace(Args &&...args) noexcept(
       noexcept(write_value(0, std::forward<Args>(args)...))) {
     const auto writeIndex = writer_.writeIndex_.load(std::memory_order_relaxed);
-    const auto nextWriteIndex =
-        (writeIndex == base_type::capacity_ - 1) ? 0 : writeIndex + 1;
+    const auto nextWriteIndex = next_index(writeIndex, base_type::capacity_);
 
     // Check reader cache and if actually equal then fail to write
     if (nextWriteIndex == writer_.readIndexCache_) {
@@ -274,8 +284,7 @@ public:
     }
     read_value(readIndex, val);
 
-    const auto nextReadIndex =
-        (readIndex == reader_.capacityCache_ - 1) ? 0 : readIndex + 1;
+    const auto nextReadIndex = next_index(readIndex, reader_.capacityCache_);
     reader_.readIndex_.store(nextReadIndex, std::memory_order_release);
   }
 
@@ -292,8 +301,7 @@ public:
     }
 
     read_value(readIndex, val);
-    const auto nextReadIndex =
-        (readIndex == reader_.capacityCache_ - 1) ? 0 : readIndex + 1;
+    const auto nextReadIndex = next_index(readIndex, reader_.capacityCache_);
     reader_.readIndex_.store(nextReadIndex, std::memory_order_release);
     return true;
   }
