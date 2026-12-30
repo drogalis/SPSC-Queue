@@ -53,11 +53,12 @@ template <typename T> void test_move_only() {
   static_assert(!requires(Queue &q, const T &v) { q.force_push(v); });
 }
 
-void test_sequences(std::size_t capacity) {
+template <std::size_t N = 0> void test_sequences(std::size_t heapCapacity = 0) {
+  const std::size_t capacity = N == 0 ? heapCapacity : N;
   // Two bits per operation. Checking each prefix covers shorter sequences too.
   constexpr int length = 8;
   for (int sequence = 0; sequence < (1 << (2 * length)); ++sequence) {
-    dro::SPSCQueue<int> queue(capacity);
+    dro::SPSCQueue<int, N> queue(heapCapacity);
     std::queue<int> reference;
     int value{};
     for (int step = 0; step < length; ++step) {
@@ -101,6 +102,9 @@ int main() {
   for (std::size_t capacity = 1; capacity <= 3; ++capacity) {
     test_sequences(capacity);
   }
+  test_sequences<1>();
+  test_sequences<2>();
+  test_sequences<3>();
 
   // A non-throwing copy assignment does not protect a throwing move assignment.
   {

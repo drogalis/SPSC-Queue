@@ -147,45 +147,40 @@ private:
   using base_type =
       std::conditional_t<N == 0, details::HeapBuffer<T, Allocator>,
                          details::StackBuffer<T, N, Allocator>>;
-  using slot_type = typename decltype(base_type::buffer_)::value_type;
+
   static constexpr bool is_stack_v = (N > 0);
+  // The ring includes one empty slot, so check N + 1 for a power of two.
   static constexpr bool is_pow2_stack_v = is_stack_v && (((N + 1) & N) == 0);
+
+  [[nodiscard]] static constexpr std::size_t
+  next_index(std::size_t index, std::size_t capacity) noexcept {
+    if constexpr (is_pow2_stack_v) {
+      return (index + 1) & N;
+    } else {
+      return (index == capacity - 1) ? 0 : index + 1;
+    }
+  }
 
   struct alignas(details::cacheLineSize) WriterCacheLine {
     std::atomic<std::size_t> writeIndex_{0};
     std::size_t readIndexCache_{0};
-    // Keep ring base pointer and capacity on the writer's exclusive cache line
-    slot_type *const dataCache_;
-    const std::size_t capacityCache_;
+    // Reduces cache contention on very small queues
+    const std::size_t paddingCache_ = base_type::padding;
   } writer_;
 
   struct alignas(details::cacheLineSize) ReaderCacheLine {
     std::atomic<std::size_t> readIndex_{0};
     std::size_t writeIndexCache_{0};
-    // Keep ring base pointer and capacity on the reader's exclusive cache line
-    slot_type *const dataCache_;
-    const std::size_t capacityCache_;
+    // Reduces cache contention on very small queues
+    std::size_t capacityCache_{};
   } reader_;
-
-  [[nodiscard]] static constexpr std::size_t
-  next_index(std::size_t index, [[maybe_unused]] std::size_t cap) noexcept {
-    if constexpr (is_pow2_stack_v) {
-      return (index + 1) & N;
-    } else if constexpr (is_stack_v) {
-      const std::size_t next = index + 1;
-      return (next == base_type::capacity_) ? 0 : next;
-    } else {
-      const std::size_t next = index + 1;
-      return (next == cap) ? 0 : next;
-    }
-  }
 
 public:
   explicit SPSCQueue(const std::size_t capacity = 0,
                      const Allocator &allocator = Allocator())
-      : base_type(capacity, allocator),
-        writer_{0, 0, ring_data(), base_type::capacity_},
-        reader_{0, 0, ring_data(), base_type::capacity_} {}
+      : base_type(capacity, allocator) {
+    reader_.capacityCache_ = base_type::capacity_;
+  }
 
   ~SPSCQueue() = default;
   // Non-Copyable and Non-Movable
@@ -199,7 +194,7 @@ public:
   void emplace(Args &&...args) noexcept(
       noexcept(write_value(0, std::forward<Args>(args)...))) {
     const auto writeIndex = writer_.writeIndex_.load(std::memory_order_relaxed);
-    const auto nextWriteIndex = next_index(writeIndex, writer_.capacityCache_);
+    const auto nextWriteIndex = next_index(writeIndex, base_type::capacity_);
 
     // Loop while waiting for reader to catch up
     while (nextWriteIndex == writer_.readIndexCache_) {
@@ -215,7 +210,7 @@ public:
   void force_emplace(Args &&...args) noexcept(
       noexcept(write_value(0, std::forward<Args>(args)...))) {
     const auto writeIndex = writer_.writeIndex_.load(std::memory_order_relaxed);
-    const auto nextWriteIndex = next_index(writeIndex, writer_.capacityCache_);
+    const auto nextWriteIndex = next_index(writeIndex, base_type::capacity_);
 
     write_value(writeIndex, std::forward<Args>(args)...);
     writer_.writeIndex_.store(nextWriteIndex, std::memory_order_release);
@@ -226,7 +221,7 @@ public:
   [[nodiscard]] bool try_emplace(Args &&...args) noexcept(
       noexcept(write_value(0, std::forward<Args>(args)...))) {
     const auto writeIndex = writer_.writeIndex_.load(std::memory_order_relaxed);
-    const auto nextWriteIndex = next_index(writeIndex, writer_.capacityCache_);
+    const auto nextWriteIndex = next_index(writeIndex, base_type::capacity_);
 
     // Check reader cache and if actually equal then fail to write
     if (nextWriteIndex == writer_.readIndexCache_) {
@@ -334,36 +329,12 @@ public:
 private:
   // Note: The "+ padding" is a constant offset used to prevent false sharing
   // with memory in front of the SPSC allocations
-  [[nodiscard]] slot_type *ring_data() noexcept {
-    if constexpr (is_stack_v) {
-      return nullptr;
-    } else {
-      return base_type::buffer_.data() + base_type::padding;
-    }
-  }
-
-  [[nodiscard]] slot_type &writer_slot(std::size_t index) noexcept {
-    if constexpr (is_stack_v) {
-      return base_type::buffer_[index + base_type::padding];
-    } else {
-      return writer_.dataCache_[index];
-    }
-  }
-
-  [[nodiscard]] slot_type &reader_slot(std::size_t index) noexcept {
-    if constexpr (is_stack_v) {
-      return base_type::buffer_[index + base_type::padding];
-    } else {
-      return reader_.dataCache_[index];
-    }
-  }
-
   void read_value(std::size_t readIndex, T &val) noexcept(
       details::SPSC_NoThrow_Assign<T>) {
     if constexpr (std::is_move_assignable_v<T>) {
-      val = std::move(reader_slot(readIndex));
+      val = std::move(base_type::buffer_[readIndex + base_type::padding]);
     } else {
-      val = reader_slot(readIndex);
+      val = base_type::buffer_[readIndex + base_type::padding];
     }
   }
 
@@ -371,7 +342,8 @@ private:
     requires(std::same_as<T, U> && std::is_assignable_v<T &, U &&>)
   void write_value(std::size_t writeIndex,
                    U &&val) noexcept(std::is_nothrow_assignable_v<T &, U &&>) {
-    writer_slot(writeIndex) = std::forward<U>(val);
+    base_type::buffer_[writeIndex + writer_.paddingCache_] =
+        std::forward<U>(val);
   }
 
   template <typename... Args>
@@ -379,10 +351,11 @@ private:
   void write_value(std::size_t writeIndex, Args &&...args) noexcept(
       details::SPSC_NoThrow_Type<T, Args &&...>) {
     if constexpr (std::is_move_assignable_v<T>) {
-      writer_slot(writeIndex) = T(std::forward<Args>(args)...);
+      base_type::buffer_[writeIndex + writer_.paddingCache_] =
+          T(std::forward<Args>(args)...);
     } else {
       T copyOnly(std::forward<Args>(args)...);
-      writer_slot(writeIndex) = copyOnly;
+      base_type::buffer_[writeIndex + writer_.paddingCache_] = copyOnly;
     }
   }
 };
